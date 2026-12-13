@@ -1,0 +1,10 @@
+{
+  "name": "model-search",
+  "version": "0.1.0",
+  "description": "Fuzzy search pane for /model backed by any Anthropic-compatible gateway",
+  "author": {
+    "name": "claude-pool-kit"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

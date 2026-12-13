@@ -1,0 +1,34 @@
+{
+  "enabledPlugins": {
+    "statusline@statusline": false,
+    "statusline-zai@statusline-zai": false,
+    "statusline-pool@statusline-pool": true,
+    "model-search@model-search": true
+  },
+  "model": "YOUR_DEFAULT_MODEL_ID",
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://your-gateway.example.com",
+    "ANTHROPIC_AUTH_TOKEN": "YOUR_GATEWAY_API_KEY",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "YOUR_DEFAULT_MODEL_ID",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "YOUR_DEFAULT_MODEL_ID",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL": "YOUR_DEFAULT_MODEL_ID",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "YOUR_FAST_MODEL_ID",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "512000",
+    "CLAUDE_CODE_MAX_RETRIES": "3",
+    "API_TIMEOUT_MS": "3000000",
+    "DISABLE_TELEMETRY": "1",
+    "ENABLE_PROMPT_CACHING_1H": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "modelPicker": {
+    "replaceBuiltInOptions": true,
+    "options": [
+      {
+        "model": "YOUR_DEFAULT_MODEL_ID",
+        "label": "YOUR_DEFAULT_MODEL_ID",
+        "description": "1M ctx · 128k out"
+      }
+    ]
+  }
+}

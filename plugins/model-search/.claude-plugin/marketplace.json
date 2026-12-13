@@ -1,0 +1,13 @@
+{
+  "name": "model-search",
+  "description": "Fuzzy search pane for /model backed by any Anthropic-compatible gateway",
+  "owner": {
+    "name": "claude-pool-kit"
+  },
+  "plugins": [
+    {
+      "name": "model-search",
+      "source": "./"
+    }
+  ]
+}

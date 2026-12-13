@@ -1,0 +1,5 @@
+.DS_Store
+node_modules/
+.claude-plugin/types/
+*.log
+settings.pool.json

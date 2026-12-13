@@ -1,0 +1,10 @@
+{
+  "name": "statusline-pool",
+  "version": "0.1.0",
+  "description": "Model-aware status line for custom Anthropic-compatible model gateways: dynamic /v1/models context windows, optional per-provider quota (zai / MiniMax), and per-model TPS/TTFT",
+  "author": {
+    "name": "claude-pool-kit"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

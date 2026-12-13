@@ -1,0 +1,13 @@
+{
+  "name": "statusline-pool",
+  "description": "Model-aware Claude Code status line for custom Anthropic-compatible gateways: dynamic model context windows, optional per-provider quota (zai / MiniMax), and per-model TPS/TTFT",
+  "owner": {
+    "name": "claude-pool-kit"
+  },
+  "plugins": [
+    {
+      "name": "statusline-pool",
+      "source": "./"
+    }
+  ]
+}
