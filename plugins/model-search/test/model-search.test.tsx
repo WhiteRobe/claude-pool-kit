@@ -14,6 +14,14 @@ import {
   parseSettingsPoolModels,
   shortModelName,
 } from '../hooks/models'
+import {
+  directionForProposal,
+  displayWidth,
+  fitRowParts,
+  moveSelection,
+  normalizeSelection,
+  truncateToWidth,
+} from '../hooks/selection'
 
 const GATEWAY = 'https://gateway.example.com'
 const SETTINGS_PATH = '/home/tester/.claude/settings.pool.json'
@@ -155,7 +163,45 @@ function setup(
     isHidden: e.isHidden,
   }))
 
+  // The bottom of the engine's own ring / window moves, so a test can raise
+  // the person's arrow keys as `ui.focus` / `ui.scroll`.
+  on('ui.focus', { requestId: 'model-search' }, () => ({}))
+  on('ui.scroll', { requestId: 'model-search' }, () => ({}))
+
   return h
+}
+
+/** A person's ring move in the pane, as the engine raises it for an arrow or Tab. */
+const personFocus = ($: Engine, element?: string) =>
+  $.ui.focus({
+    component: 'Pane',
+    requestId: 'model-search',
+    origin: { kind: 'person' },
+    ...(element === undefined ? {} : { element }),
+  })
+
+/** A person's scroll key in the pane, as the engine raises it when the tree overflows. */
+const personScroll = ($: Engine, by: number) =>
+  $.ui.scroll({
+    component: 'Pane',
+    requestId: 'model-search',
+    offset: 0,
+    by,
+    bodyRows: 34,
+    contentRows: 40,
+    origin: { kind: 'person' },
+  })
+
+/** The model id of the row that carries the pane's selection mark. */
+async function selectedModelId(
+  ui: Awaited<ReturnType<Engine['ui']['mount']>>,
+): Promise<string | undefined> {
+  for (const row of await ui.findAll({ type: 'Button' })) {
+    const key = row.key
+    if (!key?.startsWith('model:')) continue
+    if (row.text.includes('❯')) return key.slice('model:'.length)
+  }
+  return undefined
 }
 
 describe('fuzzy matching and model helpers', () => {
@@ -456,6 +502,164 @@ describe('/model command interception and pane interaction', () => {
     })
     await ui.press({ key: 'refresh-models' })
     expect((await ui.find({ text: /匹配 2 \/ 2 个模型/ }))?.text).toContain('glm-5.4')
+    await ui.unmount()
+  })
+})
+
+describe('selection and row fitting', () => {
+  test('normalizeSelection clamps into the list and keeps the row in the window', () => {
+    expect(normalizeSelection({ index: 0, start: 0 }, 0, 5)).toEqual({ index: 0, start: 0 })
+    expect(normalizeSelection({ index: 9, start: 9 }, 4, 2)).toEqual({ index: 3, start: 2 })
+    // A window that no longer contains the row slides just far enough.
+    expect(normalizeSelection({ index: 7, start: 0 }, 10, 3)).toEqual({ index: 7, start: 5 })
+    expect(normalizeSelection({ index: 1, start: 6 }, 10, 3)).toEqual({ index: 1, start: 1 })
+    // A window still holding the row does not move.
+    expect(normalizeSelection({ index: 4, start: 2 }, 10, 3)).toEqual({ index: 4, start: 2 })
+  })
+
+  test('moveSelection steps, clamps at both ends and carries the window along', () => {
+    let sel = { index: 0, start: 0 }
+    sel = moveSelection(sel, 1, 6, 3)
+    expect(sel).toEqual({ index: 1, start: 0 })
+    sel = moveSelection(sel, 1, 6, 3)
+    sel = moveSelection(sel, 1, 6, 3)
+    expect(sel).toEqual({ index: 3, start: 1 })
+    expect(moveSelection(sel, -1, 6, 3)).toEqual({ index: 2, start: 1 })
+    expect(moveSelection(sel, -99, 6, 3)).toEqual({ index: 0, start: 0 })
+    expect(moveSelection(sel, 99, 6, 3)).toEqual({ index: 5, start: 3 })
+    expect(moveSelection(sel, 1, 0, 3)).toEqual({ index: 0, start: 0 })
+  })
+
+  test('directionForProposal reads the engine offer only at the two ends', () => {
+    expect(directionForProposal(0, 5)).toBe(1)
+    expect(directionForProposal(4, 5)).toBe(-1)
+    // A middle row is a click, not a direction.
+    expect(directionForProposal(2, 5)).toBe(0)
+    expect(directionForProposal(-1, 5)).toBe(0)
+    expect(directionForProposal(0, 0)).toBe(0)
+    // One drawn row is offered both ways; forward wins.
+    expect(directionForProposal(0, 1)).toBe(1)
+  })
+
+  test('fitRowParts keeps a model row on one line', () => {
+    const parts = [
+      { text: '❯ 1. ' },
+      { text: 'ark-deepseek-v4.1-flash-1017' },
+      { text: '  936k ctx · 375k out', droppable: true },
+      { text: '  [peer-dai]', droppable: true },
+    ]
+    const full = parts.map(p => p.text).join('')
+    expect(fitRowParts(parts, displayWidth(full))).toEqual(parts)
+
+    // The tag goes first, then the limits, then the name is cut.
+    expect(fitRowParts(parts, displayWidth(full) - 12).map(p => p.text).join('')).not.toContain('[peer-dai]')
+    const tight = fitRowParts(parts, 24)
+    const text = tight.map(p => p.text).join('')
+    expect(displayWidth(text)).toBeLessThanOrEqual(24)
+    expect(text.endsWith('…')).toBe(true)
+    // A width too small for the prefix still draws one row, never two.
+    const tiny = fitRowParts(parts, 1)
+    expect(tiny).toHaveLength(2)
+    expect(tiny.map(p => p.text).join('')).not.toContain('\n')
+  })
+
+  test('displayWidth and truncateToWidth count wide glyphs as two cells', () => {
+    expect(displayWidth('abc')).toBe(3)
+    expect(displayWidth('模型')).toBe(4)
+    expect(displayWidth('')).toBe(0)
+    expect(truncateToWidth('abcdef', 10)).toBe('abcdef')
+    expect(truncateToWidth('abcdef', 4)).toBe('abc…')
+    expect(truncateToWidth('模型列表', 5)).toBe('模型…')
+    expect(truncateToWidth('abc', 0)).toBe('')
+  })
+})
+
+describe('arrow keys move the pane selection', () => {
+  test('Down / Up walk the rows while the ring stays on the Input', async ($, on) => {
+    const h = setup($, on)
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    const input = await ui.find({ key: 'query' })
+    expect(input?.props.autoFocus).toBe(true)
+    expect(await selectedModelId(ui)).toBe('pool/alice:glm-5.4')
+
+    // The engine offers the first row for a forward move; the pane keeps the ring.
+    await personFocus($, 'model:pool/alice:glm-5.4')
+    expect(await selectedModelId(ui)).toBe('pool/alice:minimax-m4')
+    await personFocus($, 'model:pool/alice:glm-5.4')
+    expect(await selectedModelId(ui)).toBe('pool/gpt-6.2-astra')
+
+    // ...and the last drawn row for a backward one.
+    await personFocus($, 'model:pool/dycoder')
+    expect(await selectedModelId(ui)).toBe('pool/alice:minimax-m4')
+
+    // Typing still reaches the Input and resets the selection to the top.
+    await ui.input({ key: 'query', text: 'm4', kind: 'change' })
+    expect((await ui.find({ text: /匹配 \d+ \/ 9 个模型/ }))?.text).toBeDefined()
+    expect(await ui.find({ key: 'model:pool/alice:minimax-m4' })).toBeDefined()
+    expect(await selectedModelId(ui)).toBe('pool/alice:minimax-m4')
+    await ui.unmount()
+  })
+
+  test('Enter switches to the selected row, not to the first match', async ($, on) => {
+    const h = setup($, on)
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    await personFocus($, 'model:pool/alice:glm-5.4')
+    await personFocus($, 'model:pool/alice:glm-5.4')
+    expect(await selectedModelId(ui)).toBe('pool/gpt-6.2-astra')
+
+    await ui.input({ key: 'query', text: '', kind: 'submit' })
+    expect(h.passedToCore.at(-1)?.args).toBe('pool/gpt-6.2-astra')
+    expect(h.toasts.at(-1)).toContain('gpt-6.2-astra')
+    await ui.unmount()
+  })
+
+  test('a scroll key moves the selection one row and keeps the window', async ($, on) => {
+    const h = setup($, on)
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    expect(await selectedModelId(ui)).toBe('pool/alice:glm-5.4')
+    await personScroll($, 1)
+    expect(await selectedModelId(ui)).toBe('pool/alice:minimax-m4')
+    await personScroll($, -1)
+    expect(await selectedModelId(ui)).toBe('pool/alice:glm-5.4')
+    await ui.unmount()
+  })
+
+  test('a click on a middle row or on the field leaves the selection alone', async ($, on) => {
+    const h = setup($, on)
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    await personFocus($, 'model:pool/gemini-4-neon')
+    expect(await selectedModelId(ui)).toBe('pool/alice:glm-5.4')
+    await personFocus($, 'query')
+    expect(await selectedModelId(ui)).toBe('pool/alice:glm-5.4')
+    await ui.unmount()
+  })
+
+  test('model rows never wrap and never carry a hotkey', async ($, on) => {
+    const h = setup($, on)
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    const rows = (await ui.findAll({ type: 'Button' })).filter(b => b.key?.startsWith('model:'))
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(row.props.hotkey).toBeUndefined()
+    }
+    for (const part of await ui.findAll({ type: 'Text' })) {
+      if (part.props.inverse === true) expect(part.props.wrap).toBe('truncate-end')
+    }
     await ui.unmount()
   })
 })
