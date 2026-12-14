@@ -30,7 +30,8 @@ the catalog comes from your gateway and/or your local pool settings.
   local list acting as an offline fallback.
 - **No accidental numeric hotkeys**: model rows never bind a digit `hotkey`, so
   typing `5.4`, `6.2`, or `m4` after focus leaves the input cannot switch models.
-  Use `Enter` for the first match, `↑↓` / `Tab` to select, or click a row.
+  Use `↑↓` / `Tab` to move the selection and `Enter` to switch to the selected
+  row, or click a row.
 
 ## Model sources
 
