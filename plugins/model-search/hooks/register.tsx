@@ -12,12 +12,20 @@ import {
   parseSettingsPoolModels,
   shortModelName,
 } from './models'
+import {
+  EMPTY_SELECTION,
+  directionForProposal,
+  fitRowParts,
+  moveSelection,
+  normalizeSelection,
+} from './selection'
 
 const PANE = 'model-search'
 const PANE_TITLE = '模型模糊搜索'
 const PANE_ROWS = 16
 const REFRESH_TTL_MS = 60_000
 const DEFAULT_SETTINGS_PATH = '.claude/settings.pool.json'
+const MODEL_KEY_PREFIX = 'model:'
 
 const EMPTY_CATALOG: ModelCatalog = {
   models: [],
@@ -32,8 +40,16 @@ const catalogAtom = atom({ plugin: 'model-search', key: 'catalog' } as const, EM
   shape: 'catalog-1',
 })
 
+const selectionAtom = atom(
+  { plugin: 'model-search', key: 'selection' } as const,
+  EMPTY_SELECTION,
+  { shape: 'selection-1' },
+)
+
 let lastFetchedAt: number | undefined
 let inFlight: Promise<void> | null = null
+/** Rows the pane last drew, so a key press knows the window without a redraw. */
+let lastWindowSize = PANE_ROWS - 6
 
 async function readCurrentModel($: EngineInterface): Promise<string | undefined> {
   try {
@@ -141,6 +157,7 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
 
 async function openSearchPane($: EngineInterface, initialQuery: string): Promise<void> {
   await update($, queryAtom, () => initialQuery)
+  await update($, selectionAtom, () => EMPTY_SELECTION)
   await $.ui.open({
     id: PANE,
     title: PANE_TITLE,
@@ -157,14 +174,24 @@ async function openSearchPane($: EngineInterface, initialQuery: string): Promise
 async function switchModel($: EngineInterface, model: ModelInfo): Promise<void> {
   await $.ui.close({ id: PANE })
   await update($, queryAtom, () => '')
+  await update($, selectionAtom, () => EMPTY_SELECTION)
   await $.command.run({ command: 'model', args: model.id })
   $.ui.toast(`已切换模型: ${shortModelName(model.id)}`)
 }
 
-function visibleLimitForRows(rows: number | undefined): number {
-  const available = rows ?? PANE_ROWS
-  if (available < 10) return Math.max(1, available - 4)
-  return Math.max(8, available - 5)
+/** The match list the pane shows right now, for a query and the session's current model. */
+async function currentMatches($: EngineInterface, query: string): Promise<ModelInfo[]> {
+  const catalog = await read($, catalogAtom)
+  const currentModel = await readCurrentModel($)
+  return fuzzySearchModels(catalog.models, query, currentModel)
+}
+
+/** How many matches the pane draws at once, so the drawn tree fits the pane body. */
+function windowSizeFor(bodyRows: number | undefined): number {
+  const available = bodyRows ?? PANE_ROWS
+  // Title line, hint line, the input (two rows with its submit label) and a
+  // row for the "more matches" note.
+  return Math.max(1, available - 6)
 }
 
 export const register: Register = on => {
@@ -230,10 +257,15 @@ export const register: Register = on => {
     const currentModel = await readCurrentModel($)
 
     const matches = fuzzySearchModels(models, query, currentModel)
-    const limit = visibleLimitForRows(e.viewport?.rows)
-    const visible = matches.slice(0, limit)
+    const windowSize = windowSizeFor(e.props.scroll?.bodyRows ?? e.viewport?.rows)
+    lastWindowSize = windowSize
+    const selection = normalizeSelection(await read($, selectionAtom), matches.length, windowSize)
+    const visible = matches.slice(selection.start, selection.start + windowSize)
     const hiddenCount = Math.max(0, matches.length - visible.length)
     const hasModels = models.length > 0
+    // One row per model, always: a wrapped row doubles the pane's height and the
+    // engine then hands the arrow keys to the pane's own scrolling.
+    const rowWidth = Math.max(8, (e.props.bodyColumns ?? e.viewport?.columns ?? 80) - 1)
 
     const statusSuffix =
       catalog.status === 'loading'
@@ -269,7 +301,7 @@ export const register: Register = on => {
         </Text>
 
         <Text dimColor wrap="truncate-end">
-          输入过滤 · Enter 切首项 · ↑↓/Tab 选模型 · Esc 关闭
+          输入过滤 · ↑↓/Tab 选模型 · Enter 切换选中 · Esc 关闭
         </Text>
 
         <Input
@@ -278,16 +310,20 @@ export const register: Register = on => {
           placeholder="如 glm54 / m4 / neon / 6.2a / deepseek"
           value={query}
           autoFocus
-          submitLabel="切换首项"
+          submitLabel="切换选中项"
           onInput={async value => {
             await update($, queryAtom, () => value)
+            await update($, selectionAtom, () => EMPTY_SELECTION)
           }}
           onSubmit={async value => {
-            const latestCatalog = await read($, catalogAtom)
-            const list = latestCatalog.models
-            const curr = await readCurrentModel($)
-            const filtered = fuzzySearchModels(list, value, curr)
-            const picked = filtered[0]
+            // Enter switches to the row the person selected, not to the first match.
+            const latest = await currentMatches($, value)
+            const current = normalizeSelection(
+              await read($, selectionAtom),
+              latest.length,
+              lastWindowSize,
+            )
+            const picked = latest[current.index]
             if (!picked) {
               $.ui.toast(`没有匹配 "${value.trim()}" 的模型`)
               return
@@ -313,6 +349,7 @@ export const register: Register = on => {
                 key="clear-query"
                 onPress={async () => {
                   await update($, queryAtom, () => '')
+                  await update($, selectionAtom, () => EMPTY_SELECTION)
                 }}
               >
                 清空搜索
@@ -322,34 +359,53 @@ export const register: Register = on => {
           </Box>
         ) : (
           <Box flexDirection="column">
-            {visible.map((model, idx) => {
+            {visible.map((model, offset) => {
+              const idx = selection.start + offset
+              const isSelected = idx === selection.index
               const short = shortModelName(model.id)
               const isCurrent =
                 currentModel !== undefined && model.id.toLowerCase() === currentModel.toLowerCase()
               const limits = formatModelLimits(model)
               const tag = modelTag(model)
               const numPrefix = idx < 9 ? `${idx + 1}. ` : '   '
+              const parts = fitRowParts(
+                [
+                  { text: `${isSelected ? '❯ ' : '  '}${numPrefix}`, dim: true },
+                  { text: isCurrent ? '● ' : '  ', color: isCurrent ? 'success' : undefined },
+                  { text: short, weight: isSelected || isCurrent ? 'semibold' : 'regular' },
+                  ...(limits ? [{ text: `  ${limits}`, dim: true, droppable: true }] : []),
+                  ...(tag ? [{ text: `  [${tag}]`, color: 'claude' as const, droppable: true }] : []),
+                ],
+                rowWidth,
+              )
               // Intentionally omit Button `hotkey` so moving focus out of Input never
               // turns digit typing (e.g. "6.2", "5.4", "m4") into accidental model switches.
               return (
                 <Button
-                  key={`model:${model.id}`}
+                  key={`${MODEL_KEY_PREFIX}${model.id}`}
                   plain
                   onPress={async () => {
                     await switchModel($, model)
                   }}
                 >
-                  <Text dimColor>{numPrefix}</Text>
-                  <Text color={isCurrent ? 'success' : undefined}>{isCurrent ? '● ' : '  '}</Text>
-                  <Text weight={idx === 0 || isCurrent ? 'semibold' : 'regular'}>{short}</Text>
-                  {limits && <Text dimColor>{`  ${limits}`}</Text>}
-                  {tag && <Text color="claude">{`  [${tag}]`}</Text>}
+                  {parts.map((part, i) => (
+                    <Text
+                      key={`part-${i}`}
+                      color={part.color}
+                      dimColor={part.dim}
+                      weight={part.weight}
+                      inverse={isSelected}
+                      wrap="truncate-end"
+                    >
+                      {part.text}
+                    </Text>
+                  ))}
                 </Button>
               )
             })}
             {hiddenCount > 0 ? (
               <Text dimColor wrap="truncate-end">
-                还有 {hiddenCount} 个匹配项，继续输入关键词以缩小范围
+                共 {matches.length} 个匹配项，↑↓ 可上下浏览
               </Text>
             ) : catalog.status === 'error' ? (
               <Box flexDirection="row" gap={1}>
@@ -371,5 +427,51 @@ export const register: Register = on => {
         )}
       </Box>
     )
+  })
+
+  /**
+   * The arrows never move the engine's focus ring here: the ring stays on the
+   * search `Input`, so typing always filters, and the pane moves its own
+   * selection instead. With the ring on the `Input` the engine offers the
+   * first drawn row for a forward move (Down / Tab) and the last drawn row or
+   * one of its own stops for a backward one (Up / Shift+Tab); that offer is
+   * the direction, and the ring is kept where it was.
+   */
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    if (e.origin.kind !== 'person') return next(e)
+
+    const query = await read($, queryAtom)
+    const matches = await currentMatches($, query)
+    if (matches.length === 0) return next(e)
+
+    const selection = normalizeSelection(await read($, selectionAtom), matches.length, lastWindowSize)
+    const drawn = matches.slice(selection.start, selection.start + lastWindowSize)
+    const proposed = e.element?.startsWith(MODEL_KEY_PREFIX)
+      ? drawn.findIndex(m => `${MODEL_KEY_PREFIX}${m.id}` === e.element)
+      : -1
+    const by = e.element === undefined ? -1 : directionForProposal(proposed, drawn.length)
+    if (by === 0) return {}
+
+    await update($, selectionAtom, () => moveSelection(selection, by, matches.length, lastWindowSize))
+    return {}
+  })
+
+  /**
+   * Where the tree is taller than the pane body the engine answers an arrow
+   * with a scroll instead of a ring move; the pane reads that as the same
+   * selection move and keeps its window where it was. The wheel is left alone.
+   */
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    if (e.origin.kind !== 'person' || e.pointer || e.by === 0) return next(e)
+
+    const query = await read($, queryAtom)
+    const matches = await currentMatches($, query)
+    if (matches.length === 0) return next(e)
+
+    const selection = normalizeSelection(await read($, selectionAtom), matches.length, lastWindowSize)
+    await update($, selectionAtom, () =>
+      moveSelection(selection, e.by > 0 ? 1 : -1, matches.length, lastWindowSize),
+    )
+    return {}
   })
 }

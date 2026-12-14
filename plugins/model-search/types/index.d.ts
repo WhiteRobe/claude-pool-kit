@@ -20,11 +20,20 @@ export type ModelCatalog = {
   error?: string
 }
 
+/** Where the pane's own selection sits, so the arrows never depend on the focus ring. */
+export type Selection = {
+  /** Index of the selected match in the filtered list, 0-based. */
+  index: number
+  /** Index of the first drawn match, 0-based. */
+  start: number
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'model-search': {
       query: Shaped<string>
       catalog: Shaped<ModelCatalog>
+      selection: Shaped<Selection>
     }
   }
 }
