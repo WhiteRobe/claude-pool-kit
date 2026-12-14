@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepStopChunk } from 'claude-code'
 
 import type { Account, ModelMeta, PoolQuotas, ProviderQuota, QuotaWindow, Step } from '../types'
-import { GRAY, LBLUE, RED, TRACK, WHITE, bar, colorForPct, fmtK, modelLabel, resetText, speedOf } from './figures'
+import { GRAY, LBLUE, RED, TRACK, WHITE, bar, colorForPct, fmtK, isContent, modelLabel, resetText, speedOf } from './figures'
 import { isCustomGateway, modelsRequestOf, parseModelsResponse, resolveContextWindow, resolveModelMeta } from './models'
 import {
   minimaxRequestFor,
@@ -32,7 +32,9 @@ const catalog = atom({ plugin: 'statusline-pool', key: 'catalog' } as const, nul
 const quotas = atom({ plugin: 'statusline-pool', key: 'quotas' } as const, {})
 
 const KEEP = 50 // requests kept across models for per-model speed figures
-const MIN_GEN_MS = 100
+// A short streamed reply (two tokens) can generate in well under 100 ms; a response that
+// arrives in one burst lands under this and stays out.
+const MIN_GEN_MS = 20
 const STALL_MS = 5_000
 const DRAWN_CHECK_MS = 2_000
 const QUOTA_EVERY_MS = 60_000
@@ -69,9 +71,14 @@ async function isActiveGateway($: EngineInterface): Promise<boolean> {
   return isCustomGateway(baseUrl, allowedHosts)
 }
 
+/**
+ * One main-loop model request, timed on its stream. A step belongs to the
+ * model the engine asked for (`e.model`), which is the id `$.session.model()`
+ * names; a gateway reports the upstream it routed to in `usage.model`.
+ */
 function stepOf(
   sessionId: string,
-  fallbackModel: string,
+  requestedModel: string,
   stop: TurnStepStopChunk,
   sentAt: number,
   firstAt: number,
@@ -79,7 +86,7 @@ function stepOf(
 ): Step | undefined {
   const out = stop.usage?.output_tokens ?? 0
   if (stop.stopReason === null || !stop.usage || out <= 0 || endAt - firstAt < MIN_GEN_MS) return undefined
-  const model = stop.usage.model || fallbackModel
+  const model = requestedModel || stop.usage.model
   if (!model) return undefined
   return { sessionId, model, out, ttft: firstAt - sentAt, gen: endAt - firstAt }
 }
@@ -342,13 +349,18 @@ export const register: Register = on => {
     let stop: { chunk: TurnStepStopChunk; at: number } | undefined
     let r = await stream.next()
     while (!r.done) {
-      if (firstAt === undefined) firstAt = await $.clock.now()
-      else secondAt ??= await $.clock.now()
-      if (r.value.kind === 'stop') stop = { chunk: r.value, at: await $.clock.now() }
+      const at = await $.clock.now()
+      if (r.value.kind === 'stop') stop = { chunk: r.value, at }
+      else if (isContent(r.value)) {
+        if (firstAt === undefined) firstAt = at
+        else secondAt ??= at
+      }
       yield r.value
       r = await stream.next()
     }
 
+    // A stall is a gap between two content chunks: the stream was under way and
+    // stopped. A wait before the first one is the model's time to first token.
     const stalled = firstAt !== undefined && secondAt !== undefined && secondAt - firstAt > STALL_MS
     const served = (r.value.serverToolUses?.length ?? 0) > 0
     const step =

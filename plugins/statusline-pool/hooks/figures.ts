@@ -1,6 +1,8 @@
 // The status line's figures as plain functions: colors, bars, labels and
 // per-model generation speed. Nothing here touches `$`.
 
+import type { TurnStepChunk } from 'claude-code'
+
 import type { Step } from '../types'
 
 // ─── Colors ──────────────────────────────────────────────────────────────────
@@ -115,6 +117,16 @@ export function resetText(at: number | null, now: number): string {
 // ─── Generation speed ────────────────────────────────────────────────────────
 
 export const SPEED_WINDOW = 10
+
+/**
+ * True for a chunk of generated content: the only kind a token's arrival can
+ * be read from. An `engine` chunk (the envelope, a block's start and end, a
+ * retry marker) says nothing about when the model began to answer, and
+ * neither does the `stop`.
+ */
+export function isContent(chunk: TurnStepChunk): boolean {
+  return chunk.kind === 'text' || chunk.kind === 'thinking' || chunk.kind === 'tool' || chunk.kind === 'input'
+}
 
 /**
  * Output tokens per second and median TTFT in seconds over the newest requests

@@ -2,7 +2,7 @@ import type { On, TurnStepChunk, TurnStepResult, TurnStepServerToolUse, TurnUsag
 import type { Engine, MockClock, Mounted } from 'claude-code/testing'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { bar, colorForPct, fmtK, modelLabel, normalizeModelId, resetText, speedOf } from '../hooks/figures'
+import { bar, colorForPct, fmtK, isContent, modelLabel, normalizeModelId, resetText, speedOf } from '../hooks/figures'
 import {
   isCustomGateway,
   modelsRequestOf,
@@ -88,6 +88,8 @@ type World = {
   minimaxReport: unknown
   nextTurn: string
   gaps: [number, number, number]
+  /** Chunks to yield instead of the default thinking / text / stop, each after its own wait (ms). */
+  script?: readonly (readonly [number, TurnStepChunk])[]
   stopReason: TurnStepResult['stopReason']
   usage: TurnUsage
   serverToolUses?: TurnStepServerToolUse[]
@@ -183,13 +185,20 @@ function engine(
   })
   on('turn.step', async function* (_, e): AsyncGenerator<TurnStepChunk, TurnStepResult> {
     const [toFirst, toText, toStop] = w.gaps
-    await w.clock.sleep(toFirst)
-    yield { kind: 'thinking', index: 0, text: '' }
-    await w.clock.sleep(toText)
-    yield { kind: 'text', index: 1, text: 'done' }
-    await w.clock.sleep(toStop)
     const usage = { ...w.usage, model: w.usage.model || w.model }
-    yield { kind: 'stop', stopReason: w.stopReason, usage }
+    if (w.script) {
+      for (const [gap, chunk] of w.script) {
+        await w.clock.sleep(gap)
+        yield chunk
+      }
+    } else {
+      await w.clock.sleep(toFirst)
+      yield { kind: 'thinking', index: 0, text: '' }
+      await w.clock.sleep(toText)
+      yield { kind: 'text', index: 1, text: 'done' }
+      await w.clock.sleep(toStop)
+      yield { kind: 'stop', stopReason: w.stopReason, usage }
+    }
     return {
       turnId: e.turnId,
       index: e.index,
@@ -209,7 +218,7 @@ async function step($: Engine, w: World, input: { turnId?: string; agentId?: str
     for await (const _ of $.turn.step({ turnId: 'u-1', index: 0, model: w.model, messageCount: 1, ...input })) {
     }
   })()
-  for (const ms of w.gaps) await w.clock.advance(ms)
+  for (const ms of w.script ? w.script.map(([gap]) => gap) : w.gaps) await w.clock.advance(ms)
   await run
 }
 
@@ -578,6 +587,65 @@ describe('end-to-end model switching (pool / zai / minimax)', () => {
 
     await ui.unmount()
   })
+
+  test('attributes a routed response to the session model and times it from its first content chunk', async ($, on) => {
+    const w = engine($, on, { model: 'pool/dai:minimax-m3.1-flash' })
+    await $.session.start(START)
+    const ui = await $.ui.mount(HINT)
+    const routed = { ...DEFAULT_USAGE, model: 'group/personal-dai-minimax-m3-1-flash', output_tokens: 200 }
+    const clear = () => $.session.end({ reason: 'clear', sessionId: w.sessionId, resume: { id: w.sessionId } })
+
+    // The gateway answers under its own routed id; the step belongs to the model the session names.
+    // 200 tokens over the 2s from the first content chunk to the stop = 100 TPS, TTFT 0.8s.
+    w.usage = routed
+    await step($, w)
+    expect(await firstRow(ui)).toMatch(/^dai:minimax-m3\.1-flash .*TPS 100 TTFT 0\.8s$/)
+
+    // Another model's routed id does not leak into this one's figures.
+    w.model = 'pool/alice:minimax-m4'
+    await ui.redraw()
+    expect(await firstRow(ui)).toMatch(/TPS --$/)
+    w.model = 'pool/dai:minimax-m3.1-flash'
+    await clear()
+
+    // A wait of 7s before the first content chunk is the model's time to first token, not a stall:
+    // counted, TTFT 7.0s, 300 tokens / 1.0s = 300 TPS.
+    w.usage = { ...routed, output_tokens: 300 }
+    w.script = [
+      [7_000, { kind: 'text', index: 0, text: 'ok' }],
+      [1_000, { kind: 'stop', stopReason: 'end_turn', usage: w.usage }],
+    ]
+    await step($, w)
+    expect(await firstRow(ui)).toMatch(/TPS 300 TTFT 7\.0s$/)
+    await clear()
+
+    // A gap between two content chunks is a mid-stream stall: still excluded.
+    w.script = [
+      [500, { kind: 'text', index: 0, text: 'o' }],
+      [8_000, { kind: 'text', index: 0, text: 'k' }],
+      [500, { kind: 'stop', stopReason: 'end_turn', usage: routed }],
+    ]
+    await step($, w)
+    expect(await firstRow(ui)).toMatch(/TPS --$/)
+    await clear()
+
+    // No content chunk at all (the stop only): nothing to time.
+    w.script = [[1_000, { kind: 'stop', stopReason: 'end_turn', usage: routed }]]
+    await step($, w)
+    expect(await firstRow(ui)).toMatch(/TPS --$/)
+    await clear()
+
+    // A two-token reply generated in 58 ms, as the gateway really answers one: 34 TPS, TTFT 1.4s.
+    w.usage = { ...routed, output_tokens: 2 }
+    w.script = [
+      [1_431, { kind: 'text', index: 0, text: 'ok' }],
+      [58, { kind: 'stop', stopReason: 'end_turn', usage: w.usage }],
+    ]
+    await step($, w)
+    expect(await firstRow(ui)).toMatch(/TPS 34 TTFT 1\.4s$/)
+
+    await ui.unmount()
+  })
 })
 
 describe('models & activation helpers', () => {
@@ -814,5 +882,15 @@ describe('figures', () => {
     expect(speedOf(steps, 'pool/gpt-5')).toEqual({ tps: 150, ttft: 0.8 })
     expect(speedOf(steps, 'pool/alice:glm-5.4')).toEqual({ tps: 300, ttft: 0.4 })
     expect(speedOf(steps, 'pool/alice:minimax-m4')).toBeNull()
+  })
+
+  test('reads a token arrival from content chunks only', () => {
+    // An envelope, a block's start and end and a retry marker are engine chunks; none says the model began to answer.
+    expect(isContent({ kind: 'engine', ref: 1 })).toBe(false)
+    expect(isContent({ kind: 'stop', stopReason: 'end_turn', usage: null })).toBe(false)
+    expect(isContent({ kind: 'text', index: 0, text: 'ok' })).toBe(true)
+    expect(isContent({ kind: 'thinking', index: 0, text: '' })).toBe(true)
+    expect(isContent({ kind: 'tool', index: 0, id: 't-1', name: 'Read' })).toBe(true)
+    expect(isContent({ kind: 'input', index: 0, json: '{' })).toBe(true)
   })
 })

@@ -5,9 +5,9 @@ export type Step = {
   model: string
   /** Output tokens, thinking included. */
   out: number
-  /** Milliseconds from sending the request to its first event. */
+  /** Milliseconds from sending the request to its first content chunk. */
   ttft: number
-  /** Milliseconds from the first event to the stop. */
+  /** Milliseconds from the first content chunk to the stop. */
   gen: number
 }
 
