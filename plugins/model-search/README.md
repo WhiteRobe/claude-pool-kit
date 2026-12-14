@@ -71,6 +71,8 @@ list. If neither source returns models, the pane shows a hint and a
 - `hooks/models.ts`: model-id parsing, `/v1/models` and settings parsing, and
   formatting helpers
 - `hooks/register.tsx`: `/model` interception and the interactive search pane
+- `hooks/selection.ts`: pure selection and windowing, so the arrows no longer
+  depend on the engine's focus ring
 - `test/model-search.test.tsx`: unit and pane interaction tests
 
 ## Validate and test
