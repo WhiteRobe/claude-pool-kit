@@ -122,7 +122,7 @@ export function modelsEndpointOf(
 /**
  * Parse a `/v1/models` JSON response into normalized `ModelInfo[]`.
  * Accepts a bare array or an object with a `data` / `models` array.
- * Returns null when the payload is invalid or contains no models.
+ * Returns null when the payload is invalid. An empty array is an authoritative empty catalog.
  */
 export function parseModelsResponse(text: string): ModelInfo[] | null {
   let raw: unknown
@@ -168,7 +168,7 @@ export function parseModelsResponse(text: string): ModelInfo[] | null {
     parsed.push({ id, contextWindow, maxOutputTokens, ownedBy })
   }
 
-  return parsed.length > 0 ? parsed : null
+  return items.length === 0 || parsed.length > 0 ? parsed : null
 }
 
 /**
@@ -213,7 +213,7 @@ export function parseSettingsPoolModels(text: string): ModelInfo[] {
   return list
 }
 
-/** Merge two model lists, preserving primary order and filling missing metadata from secondary. */
+/** Keep only primary IDs in their original order. Secondary supplies missing metadata. */
 export function mergeModels(
   primary: readonly ModelInfo[],
   secondary: readonly ModelInfo[],
@@ -238,7 +238,9 @@ export function mergeModels(
   }
 
   for (const m of primary) add(m)
-  for (const m of secondary) add(m)
+  for (const m of secondary) {
+    if (byId.has(m.id.toLowerCase())) add(m)
+  }
 
   return order.map(k => byId.get(k)!)
 }

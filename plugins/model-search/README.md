@@ -26,8 +26,9 @@ the catalog comes from your gateway and/or your local pool settings.
   - word-boundary / prefix substring boosts plus DP optimal-subsequence matching
     (`m4`, `g4n`, `62a`, `ds4`, `d21t`)
 - **Dynamic model sources**: fetched from `GET <ANTHROPIC_BASE_URL>/v1/models`
-  and merged with `modelPicker.options` from your local pool settings, with the
-  local list acting as an offline fallback.
+  defines the available IDs, including an empty list. Local settings fill missing
+  metadata for matching IDs. If a refresh fails, the last successful in-memory
+  catalog takes priority over local settings.
 - **No accidental numeric hotkeys**: model rows never bind a digit `hotkey`, so
   typing `5.4`, `6.2`, or `m4` after focus leaves the input cannot switch models.
   Use `↑↓` / `Tab` to move the selection and `Enter` to switch to the selected

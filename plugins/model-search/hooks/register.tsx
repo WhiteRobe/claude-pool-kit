@@ -46,6 +46,7 @@ const selectionAtom = atom(
   { shape: 'selection-1' },
 )
 
+let lastRemote: ModelInfo[] | undefined
 let lastFetchedAt: number | undefined
 let inFlight: Promise<void> | null = null
 /** Rows the pane last drew, so a key press knows the window without a redraw. */
@@ -119,7 +120,7 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
     }
 
     await update($, catalogAtom, (prev): ModelCatalog => ({
-      models: prev.models.length > 0 ? mergeModels(prev.models, poolModels) : poolModels,
+      models: prev.models,
       status: 'loading',
     }))
 
@@ -132,15 +133,16 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
       if (!remote) {
         throw new Error('响应中未包含可用模型列表')
       }
+      lastRemote = mergeModels(remote, poolModels)
       await update($, catalogAtom, (): ModelCatalog => ({
-        models: mergeModels(remote, poolModels),
+        models: lastRemote ?? [],
         status: 'idle',
       }))
       lastFetchedAt = await $.clock.now()
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       await update($, catalogAtom, (): ModelCatalog => ({
-        models: poolModels,
+        models: lastRemote ?? poolModels,
         status: 'error',
         error: message,
       }))
@@ -224,8 +226,8 @@ export const register: Register = on => {
     }
 
     let catalog = await read($, catalogAtom)
-    if (catalog.models.length === 0) {
-      await refreshModels($, true)
+    if (raw || catalog.models.length === 0) {
+      await refreshModels($)
       catalog = await read($, catalogAtom)
     }
     const models = catalog.models
@@ -410,7 +412,7 @@ export const register: Register = on => {
             ) : catalog.status === 'error' ? (
               <Box flexDirection="row" gap={1}>
                 <Text color="warning" dimColor wrap="truncate-end">
-                  拉取 /v1/models 失败（{catalog.error ?? '未知错误'}），已使用本地配置兜底
+                  拉取 /v1/models 失败（{catalog.error ?? '未知错误'}），已使用{lastRemote ? '上次成功的网关目录' : '本地配置'}
                 </Text>
                 <Button
                   key="refresh-models"
