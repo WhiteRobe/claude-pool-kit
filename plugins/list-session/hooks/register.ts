@@ -1,57 +1,14 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-type Session = { id: string; mtime: number; size: number; title: string }
 type ListedSession = { id: string; last: string; rounds: number; cwd: string; title: string; mtime: number; project: string }
 
-// Claude Code names a project's folder under projects/ after its directory,
-// every character that is not a letter or a digit becoming a dash.
-const encode = (path: string) => path.replace(/[^a-zA-Z0-9]/g, '-')
-
-// One row per transcript of a project ($1 = its folder under projects/, which
-// may not exist yet): id, mtime, size, title (custom > ai > last prompt).
-// macOS has BSD stat (-f), Linux GNU stat (-c).
-const LIST = `
-[ -d "$1" ] || exit 0
-cd "$1" || exit 3
-if stat -f %m . >/dev/null 2>&1; then
-  m() { stat -L -f %m "$1"; }
-  s() { stat -L -f %z "$1"; }
-else
-  m() { stat -L -c %Y "$1"; }
-  s() { stat -L -c %s "$1"; }
-fi
-for f in *.jsonl; do
-  [ -f "$f" ] || continue
-  t=$(LC_ALL=C grep -a -o '"customTitle":"[^"]*"' "$f" | tail -1 | cut -d'"' -f4)
-  [ -n "$t" ] || t=$(LC_ALL=C grep -a -o '"aiTitle":"[^"]*"' "$f" | tail -1 | cut -d'"' -f4)
-  [ -n "$t" ] || t=$(LC_ALL=C grep -a -o '"lastPrompt":"[^"]*"' "$f" | tail -1 | cut -d'"' -f4)
-  printf '%s\\t%s\\t%s\\t%s\\n' "\${f%.jsonl}" "$(m "$f")" "$(s "$f")" "$t"
-done
-`
-
-// Move the transcript and its sibling folder (subagents, tool results) to the
-// Trash: ~/.Trash on macOS, the freedesktop one elsewhere ($1 = the project's
-// folder, $2 = the session id).
-const TRASH = `
-cd "$1" 2>/dev/null || { echo "进不去 $1" >&2; exit 1; }
-[ -e "$2.jsonl" ] || { echo "没有 $2.jsonl" >&2; exit 1; }
-case "$(uname -s)" in
-  Darwin) trash="$HOME/.Trash" ;;
-  *) trash="\${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files" ;;
-esac
-mkdir -p "$trash" || exit 1
-dst="$trash/$2-$(date +%Y%m%d%H%M%S)"
-fail=0
-mv "$2.jsonl" "$dst.jsonl" || fail=1
-[ -d "$2" ] && { mv "$2" "$dst" || fail=1; }
-exit $fail
-`
-
-// Scan every top-level transcript under projects/*/*.jsonl and print one TSV
-// row: id, last message time (ISO, empty if none), rounds (real user prompts),
-// cwd (with $HOME shortened to ~), opening prompt, file mtime, project folder.
-// A "round" is a user line whose message content is plain text and not a
-// slash command, meta line, sidechain line or tool result.
+// Count a transcript's real prompts and pick its opening one. Reads the lines
+// the shell step picked with grep -F ($0 = a user line): a "round" is a user
+// line whose message content is text and not a slash command, a meta line, a
+// sidechain line or a tool result. Prints one TSV row: id, last message time
+// (ISO, empty if no round), rounds, cwd (with $HOME shortened to ~, by either
+// its spelling or the real path it resolves to), opening prompt, file mtime,
+// project folder.
 const AWK_ALL = String.raw`
 function jstr(line, key,    i, n, c, out) {
   i = index(line, key)
@@ -102,6 +59,7 @@ BEGIN { rounds=0; cwd=""; title="" }
 END {
   if (rounds == 0) last = ""
   if (length(title) > 400) title = substr(title, 1, 400)
+  if (cwd == "") cwd = cwd0
   if (cwd == "") {
     cwd = "/" proj
     gsub(/-/, "/", cwd)
@@ -109,10 +67,20 @@ END {
     sub(/\/$/, "", cwd)
   }
   if (home != "" && (cwd == home || index(cwd, home "/") == 1)) cwd = "~" substr(cwd, length(home) + 1)
+  else if (rhome != "" && (cwd == rhome || index(cwd, rhome "/") == 1)) cwd = "~" substr(cwd, length(rhome) + 1)
   printf "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", id, last, rounds, cwd, title, mtime, proj
 }
 `
 
+// Read-only: for every top-level transcript under projects/*/*.jsonl, take the
+// newest timestamp from its last 64KB, grep out the prompt lines, and let awk
+// count them. grepping first matters: awk alone reads every tool result, which
+// took over the hook's 30s limit on 1.5GB of transcripts.
+// macOS has BSD stat (-f), Linux GNU stat (-c).
+// $HOME may be a symlink (sd2: /home/me -> /data00/home/me) while transcripts
+// record the real path, so awk gets both spellings to shorten.
+// A session with no prompt line has no cwd among the grepped lines; the tail
+// still holds one on its system lines, so that is passed along (cwd0).
 const LIST_ALL = `
 root="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 [ -d "$root" ] || exit 0
@@ -121,45 +89,21 @@ if stat -f %m . >/dev/null 2>&1; then
 else
   m() { stat -L -c %Y "$1"; }
 fi
+rhome=$(cd "$HOME" 2>/dev/null && pwd -P)
 for f in "$root"/*/*.jsonl; do
   [ -f "$f" ] || continue
   base=\${f##*/}
   id=\${base%.jsonl}
   proj=\${f%/*}
   proj=\${proj##*/}
-  last=$(tail -c 65536 "$f" | LC_ALL=C grep -a -o '"timestamp":"[^"]*"' | tail -1 | cut -d'"' -f4)
-  LC_ALL=C grep -a -F -e '"message":{"role":"user","content":"' -e '"message":{"role":"user","content":[{"type":"text"' "$f" | awk -v id="$id" -v last="$last" -v mtime="$(m "$f")" -v proj="$proj" -v home="$HOME" '${AWK_ALL}' -
+  tail=$(tail -c 65536 "$f")
+  last=$(printf '%s\\n' "$tail" | LC_ALL=C grep -a -o '"timestamp":"[^"]*"' | tail -1 | cut -d'"' -f4)
+  cwd0=$(printf '%s\\n' "$tail" | LC_ALL=C grep -a -o '"cwd":"[^"]*"' | tail -1 | cut -d'"' -f4)
+  LC_ALL=C grep -a -F -e '"message":{"role":"user","content":"' -e '"message":{"role":"user","content":[{"type":"text"' "$f" | awk -v id="$id" -v last="$last" -v cwd0="$cwd0" -v mtime="$(m "$f")" -v proj="$proj" -v home="$HOME" -v rhome="$rhome" '${AWK_ALL}' -
 done
 `
 
-const projectDir = async ($: EngineInterface) => {
-  const root = await $.session.root()
-  const { stdout } = await $.process.run([
-    '/bin/sh',
-    '-c',
-    'printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$1"',
-    'sh',
-    encode(root),
-  ])
-
-  return stdout
-}
-
 // The rows, and what the shell step said on stderr when it failed.
-const listSessions = async ($: EngineInterface, dir: string) => {
-  const { stdout, stderr, exitCode } = await $.process.run(['/bin/sh', '-c', LIST, 'sh', dir])
-  const rows = stdout
-    .split('\n')
-    .filter(Boolean)
-    .map(line => {
-      const [id = '', mtime = '0', size = '0', title = ''] = line.split('\t')
-      return { id, mtime: Number(mtime), size: Number(size), title: title || '(无标题)' }
-    })
-    .sort((a, b) => b.mtime - a.mtime)
-
-  return { rows, error: exitCode === 0 && !stderr.trim() ? '' : `exit ${exitCode}: ${stderr.trim()}` }
-}
-
 const listAllSessions = async ($: EngineInterface) => {
   const { stdout, stderr, exitCode } = await $.process.run(['/bin/sh', '-c', LIST_ALL])
   const rows: ListedSession[] = stdout
@@ -180,23 +124,6 @@ const listAllSessions = async ($: EngineInterface) => {
 
   return { rows, error: exitCode === 0 && !stderr.trim() ? '' : `exit ${exitCode}: ${stderr.trim()}` }
 }
-
-const ago = (sec: number) => {
-  const d = Date.now() / 1000 - sec
-  if (d < 3600) return `${Math.max(1, Math.round(d / 60))} 分钟前`
-  if (d < 86400) return `${Math.round(d / 3600)} 小时前`
-  return `${Math.round(d / 86400)} 天前`
-}
-
-const kb = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${(n / 1024).toFixed(1)}KB`)
-
-const describe = (list: Session[], current: string) =>
-  list
-    .map(
-      (s, i) =>
-        `${String(i + 1).padStart(3)}. ${s.title}  ·  ${ago(s.mtime)} · ${kb(s.size)} · ${s.id.slice(0, 8)}${s.id === current ? '  (当前会话)' : ''}`,
-    )
-    .join('\n')
 
 // Terminal display width: CJK / emoji take two cells, combining marks none.
 const charWidth = (cp: number) => {
@@ -242,7 +169,10 @@ const fit = (s: string, max: number) => {
 const padR = (s: string, w: number) => s + ' '.repeat(Math.max(0, w - dwidth(s)))
 const padL = (s: string, w: number) => ' '.repeat(Math.max(0, w - dwidth(s))) + s
 
-const decodeProject = (project: string) => `/${project.replace(/^-/, '').replace(/-/g, '/')}`
+// A transcript with no prompt line has no cwd to read; rebuild a path from the
+// encoded folder name (dashes were every non-alphanumeric character).
+const decodeProject = (project: string) =>
+  `/${project.replace(/^-/, '').replace(/-/g, '/')}`.replace(/\/+/g, '/').replace(/\/$/, '')
 
 const fmtTime = (iso: string) => {
   if (!iso) return '-'
@@ -253,6 +183,7 @@ const fmtTime = (iso: string) => {
 }
 
 const renderTable = (rows: ListedSession[], current: string) => {
+  // Newest talk first; sessions with no conversation go last, newest file first.
   const sorted = [...rows].sort((a, b) => {
     if (!a.last && !b.last) return b.mtime - a.mtime
     if (!a.last) return 1
@@ -306,11 +237,6 @@ export const register: Register = on => {
       description: '列出所有项目的会话（新→旧）：最近对话时间、轮次、会话 ID、目录、开场话题',
       argumentHint: '',
     })
-    await $.command.register({
-      name: 'rm-session',
-      description: '删除当前项目的会话（移到废纸篓）：/rm-session [序号 | id 前缀 | 标题关键词]',
-      argumentHint: '[序号 | id 前缀 | 关键词]',
-    })
 
     return next(e)
   })
@@ -323,38 +249,5 @@ export const register: Register = on => {
     if (rows.length === 0) return { text: '没有找到任何会话。' }
 
     return { text: renderTable(rows, current) }
-  })
-
-  on('command.run', { command: 'rm-session' }, async ($, e) => {
-    const dir = await projectDir($)
-    const current = await $.session.id()
-    const { rows: list, error } = await listSessions($, dir)
-    const query = e.args.trim()
-
-    if (error) return { text: `读取会话列表失败：${error}` }
-    if (list.length === 0) return { text: `${dir} 下没有会话。` }
-    if (!query) {
-      return { text: `当前项目的会话（新→旧）：\n${describe(list, current)}\n\n用 /rm-session <序号|id前缀|关键词> 删除一个。` }
-    }
-
-    const index = /^\d+$/.test(query) ? Number(query) : 0
-    const needle = query.toLowerCase()
-    const matches =
-      index > 0
-        ? list.slice(index - 1, index)
-        : list.filter(s => (needle.length >= 4 && s.id.startsWith(needle)) || s.title.toLowerCase().includes(needle))
-
-    if (matches.length === 0) return { text: `没有匹配「${query}」的会话。` }
-    if (matches.length > 1) {
-      return { text: `「${query}」匹配到 ${matches.length} 个会话，请用序号或 id 前缀指定：\n${describe(matches, current)}` }
-    }
-
-    const [target] = matches as [Session]
-    if (target.id === current) return { text: '不能删除当前正在使用的会话。' }
-
-    const { exitCode, stderr } = await $.process.run(['/bin/sh', '-c', TRASH, 'sh', dir, target.id])
-    if (exitCode !== 0) return { text: `删除失败：${stderr.trim()}` }
-
-    return { text: `已把「${target.title}」(${target.id.slice(0, 8)}) 移到废纸篓。` }
   })
 }

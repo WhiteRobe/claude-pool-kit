@@ -1,7 +1,7 @@
 {
   "name": "list-session",
-  "version": "0.1.0",
-  "description": "/list-session: list all projects' sessions as a table; /rm-session: move the current project's session to the Trash",
+  "version": "0.2.0",
+  "description": "/list-session: list every project's sessions as a table (newest first)",
   "author": {
     "name": "claude-pool-kit"
   },

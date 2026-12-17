@@ -1,6 +1,6 @@
 {
   "name": "list-session",
-  "description": "Claude Code /list-session: list all projects' sessions as a table; /rm-session: move a session to the Trash",
+  "description": "Claude Code /list-session: list every project's sessions as a table (newest first)",
   "owner": {
     "name": "claude-pool-kit"
   },
