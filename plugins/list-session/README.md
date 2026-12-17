@@ -45,7 +45,7 @@
 
 ## 安装
 
-随 `claude-pool-kit` 的 `install.sh` 一起装到 `~/.claude/mods/list-session`，不需要单独 `claude plugin install`：
+随 `claude-pool-kit` 的 `install.sh` 一起装到 `~/.claude/mods/list-session`，也可以单独 `claude plugin install`：
 
 ```bash
 ./install.sh --non-interactive --link   # 软链安装，之后 git pull 即生效
