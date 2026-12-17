@@ -4,7 +4,7 @@ When a user hands you this repository and asks you to deploy / install `cla` (or
 
 ## Goal
 
-Deploy `statusline-pool` and `model-search` for the user's own Anthropic-compatible model gateway, configure `~/.claude/settings.pool.json` + shell alias `cla`, keep default `claude` untouched, and verify the installation.
+Deploy `statusline-pool`, `model-search` and `list-session` for the user's own Anthropic-compatible model gateway, configure `~/.claude/settings.pool.json` + shell alias `cla`, keep default `claude` untouched, and verify the installation.
 
 ## Step 1: Collect user-specific parameters (ask once if missing)
 
@@ -50,6 +50,8 @@ Run all of the following checks:
    claude plugin test ~/.claude/mods/statusline-pool
    claude plugin validate ~/.claude/mods/model-search
    claude plugin test ~/.claude/mods/model-search
+   claude plugin validate ~/.claude/mods/list-session
+   claude plugin test ~/.claude/mods/list-session
    ```
 2. **Settings sanity check**:
    - Confirm `~/.claude/settings.json` has `statusline-pool` and `model-search` under `extraKnownMarketplaces`, and both set to `false` under `enabledPlugins` (so default `claude` is unaffected).

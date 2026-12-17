@@ -109,6 +109,7 @@ install_plugin() {
 
 install_plugin "statusline-pool"
 install_plugin "model-search"
+install_plugin "list-session"
 
 # Interactive prompts only when attached to a TTY and not --non-interactive
 if [[ "$NON_INTERACTIVE" -eq 0 && -t 0 && ! -f "$POOL_SETTINGS" ]]; then
@@ -177,7 +178,7 @@ user_path = os.environ["INSTALL_USER_SETTINGS"]
 user_cfg = read_json(user_path)
 
 mkts = user_cfg.setdefault("extraKnownMarketplaces", {})
-for name in ("statusline-pool", "model-search"):
+for name in ("statusline-pool", "model-search", "list-session"):
     mkts[name] = {
         "source": {
             "source": "directory",
@@ -186,7 +187,7 @@ for name in ("statusline-pool", "model-search"):
     }
 
 enabled = user_cfg.setdefault("enabledPlugins", {})
-for name in ("statusline-pool", "model-search"):
+for name in ("statusline-pool", "model-search", "list-session"):
     key = f"{name}@{name}"
     if key not in enabled:
         enabled[key] = False
@@ -204,6 +205,7 @@ pool_enabled.setdefault("statusline@statusline", False)
 pool_enabled.setdefault("statusline-zai@statusline-zai", False)
 pool_enabled["statusline-pool@statusline-pool"] = True
 pool_enabled["model-search@model-search"] = True
+pool_enabled["list-session@list-session"] = True
 
 env = pool_cfg.setdefault("env", {})
 base_url = os.environ["INSTALL_BASE_URL"].strip()
@@ -354,6 +356,7 @@ if command -v claude >/dev/null 2>&1; then
   echo "[..] Validating installed plugins..."
   claude plugin validate "$MODS_DIR/statusline-pool" >/dev/null && echo "[ok] statusline-pool validated"
   claude plugin validate "$MODS_DIR/model-search" >/dev/null && echo "[ok] model-search validated"
+  claude plugin validate "$MODS_DIR/list-session" >/dev/null && echo "[ok] list-session validated"
 else
   echo "[warn] `claude` CLI not found on PATH; skipped plugin validation."
 fi

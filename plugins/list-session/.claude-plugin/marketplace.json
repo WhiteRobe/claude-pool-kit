@@ -1,0 +1,13 @@
+{
+  "name": "list-session",
+  "description": "Claude Code /list-session: list all projects' sessions as a table; /rm-session: move a session to the Trash",
+  "owner": {
+    "name": "claude-pool-kit"
+  },
+  "plugins": [
+    {
+      "name": "list-session",
+      "source": "./"
+    }
+  ]
+}

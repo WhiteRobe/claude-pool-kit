@@ -1,0 +1,9 @@
+{
+  "name": "list-session",
+  "version": "0.1.0",
+  "description": "/list-session: list all projects' sessions as a table; /rm-session: move the current project's session to the Trash",
+  "author": {
+    "name": "claude-pool-kit"
+  },
+  "license": "MIT"
+}
