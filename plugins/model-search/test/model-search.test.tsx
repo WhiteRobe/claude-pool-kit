@@ -563,6 +563,28 @@ describe('selection and row fitting', () => {
     expect(tiny.map(p => p.text).join('')).not.toContain('\n')
   })
 
+  test('fitRowParts keeps a fixed multiplier chip whole and shrinks the name', () => {
+    const parts = [
+      { text: '❯  1. ' },
+      { text: 'alice:deepseek-v4.1-flash-1214' },
+      { text: '  x0.6', fixed: true },
+      { text: '  1.0M ctx · 384k out', dim: true, droppable: true },
+      { text: '  [alice]', color: 'claude' as const, droppable: true },
+    ]
+    const tight = fitRowParts(parts, 30)
+    const text = tight.map(p => p.text).join('')
+    expect(displayWidth(text)).toBeLessThanOrEqual(30)
+    expect(text).toContain('x0.6')
+    expect(text).not.toContain('[alice]')
+    expect(text).not.toContain('ctx')
+    expect(text).toContain('…')
+    expect(tight.find(p => p.text.includes('x0.6'))?.text).toBe('  x0.6')
+
+    const tinyText = fitRowParts(parts, 12).map(p => p.text).join('')
+    expect(tinyText).toContain('x0.6')
+    expect(tinyText).not.toContain('\n')
+  })
+
   test('displayWidth and truncateToWidth count wide glyphs as two cells', () => {
     expect(displayWidth('abc')).toBe(3)
     expect(displayWidth('模型')).toBe(4)
@@ -660,6 +682,44 @@ describe('arrow keys move the pane selection', () => {
     for (const part of await ui.findAll({ type: 'Text' })) {
       if (part.props.inverse === true) expect(part.props.wrap).toBe('truncate-end')
     }
+    await ui.unmount()
+  })
+
+  test('renders the pluggable multiplier: pink x<rate> when known, dim x? otherwise', async ($, on) => {
+    const h = setup($, on)
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    const row = async (id: string) => (await ui.find({ key: `model:${id}` }))?.text ?? ''
+
+    // alice:glm-5.4 normalizes to glm-5.4 -> ByteDance table 11.5.
+    const glm = await row('pool/alice:glm-5.4')
+    expect(glm).toContain('glm-5.4')
+    expect(glm).toContain('x11.5')
+    expect(glm.indexOf('glm-5.4')).toBeLessThan(glm.indexOf('x11.5'))
+    // gpt-6.2-astra is 28.6; gemini-4-neon is not on the table -> x?.
+    expect(await row('pool/gpt-6.2-astra')).toContain('x28.6')
+    const neon = await row('pool/gemini-4-neon')
+    expect(neon).toContain('x?')
+
+    const texts = await ui.findAll({ type: 'Text' })
+    expect(texts.some(n => /x11\.5/.test(n.text ?? '') && n.props.color === '#ff79c6')).toBe(true)
+    expect(
+      texts.some(n => /x\?/.test(n.text ?? '') && n.props.dimColor === true && n.props.color === undefined),
+    ).toBe(true)
+    await ui.unmount()
+  })
+
+  test('modelRates.enabled=false removes the rate chip', async ($, on) => {
+    const h = setup($, on, { settings: JSON.stringify({ modelRates: { enabled: false } }) })
+    await $.command.run(cmd(''))
+    await h.clock.advance(10)
+
+    const ui = await $.ui.mount(PANE)
+    const row = async (id: string) => (await ui.find({ key: `model:${id}` }))?.text ?? ''
+    expect(await row('pool/alice:glm-5.4')).not.toContain('x11.5')
+    expect(await row('pool/gemini-4-neon')).not.toContain('x?')
     await ui.unmount()
   })
 })

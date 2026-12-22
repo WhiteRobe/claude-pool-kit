@@ -33,6 +33,42 @@ the catalog comes from your gateway and/or your local pool settings.
   typing `5.4`, `6.2`, or `m4` after focus leaves the input cannot switch models.
   Use `↑↓` / `Tab` to move the selection and `Enter` to switch to the selected
   row, or click a row.
+- **Pink multiplier chip**: every row can show the billing deduction coefficient
+  right after the name, e.g. `glm-5.4 x11.5`. The built-in table is the
+  ByteDance / Coze rate card; models absent from it render a dim `x?` rather than
+  a guessed number. The rate source is pluggable (see below).
+
+## Pluggable rate / billing source
+
+The multiplier layer is fully decoupled from matching and rendering:
+
+- `hooks/rates.ts` — the `RateProvider` interface, exact normalized-name lookup,
+  multiplier formatting and `modelRates` config parsing.
+- `hooks/rates-bytedance.ts` — the ByteDance / Coze rate card as one provider.
+- `hooks/rates-registry.ts` — the single registration point; only ByteDance is
+  registered today.
+
+To support a different billing vendor, add `hooks/rates-<vendor>.ts` (a plain
+`name -> multiplier` table via `tableProvider`) and append it to
+`RATE_PROVIDERS` in `rates-registry.ts`. No pane, matching, or test changes.
+
+You can also override the table without touching code via a `modelRates` block in
+the pool settings file. `MODEL_RATE_PROVIDER` (env) selects a source and wins
+over settings:
+
+```json
+"modelRates": {
+  "enabled": true,
+  "provider": "bytedance",
+  "rates": { "df-b": 3.5, "glm-5.4": 11.5 }
+}
+```
+
+`rates` is the highest-priority inline override table and can add coefficients for
+models the built-in card lacks (keys match the normalized core name, so
+`pool/dai:glm-5.4` matches `glm-5.4`). Set `enabled: false` to hide the column.
+The chip color is the hex `#ff79c6` because this engine silently drops the color
+name `pink` (verified in a real pty); custom accents must use hex.
 
 ## Model sources
 
@@ -74,7 +110,10 @@ list. If neither source returns models, the pane shows a hint and a
 - `hooks/register.tsx`: `/model` interception and the interactive search pane
 - `hooks/selection.ts`: pure selection and windowing, so the arrows no longer
   depend on the engine's focus ring
+- `hooks/rates.ts`, `rates-bytedance.ts`, `rates-registry.ts`: pluggable
+  multiplier layer (core interface, ByteDance card, registry)
 - `test/model-search.test.tsx`: unit and pane interaction tests
+- `test/rates.test.ts`: rate-card, provider-swap and config parsing tests
 
 ## Validate and test
 

@@ -19,6 +19,8 @@ import {
   moveSelection,
   normalizeSelection,
 } from './selection'
+import { formatRate, parseRateConfig, resolveRate, type RateConfig } from './rates'
+import { RATE_PROVIDERS } from './rates-registry'
 
 const PANE = 'model-search'
 const PANE_TITLE = '模型模糊搜索'
@@ -26,6 +28,11 @@ const PANE_ROWS = 16
 const REFRESH_TTL_MS = 60_000
 const DEFAULT_SETTINGS_PATH = '.claude/settings.pool.json'
 const MODEL_KEY_PREFIX = 'model:'
+/**
+ * Pink for a known multiplier chip. The engine silently drops unknown color
+ * names like `pink`, so a hex value is required (verified in a real pty).
+ */
+const RATE_COLOR = '#ff79c6'
 
 const EMPTY_CATALOG: ModelCatalog = {
   models: [],
@@ -82,6 +89,23 @@ async function readSettingsPoolModels($: EngineInterface): Promise<ModelInfo[]> 
     return parseSettingsPoolModels(text)
   } catch {
     return []
+  }
+}
+
+/**
+ * Read the pluggable rate configuration: the optional `modelRates` block in
+ * the pool settings file, with `MODEL_RATE_PROVIDER` env overriding the source.
+ * Never throws — a broken/absent block falls back to defaults.
+ */
+async function readRateConfig($: EngineInterface): Promise<RateConfig> {
+  const envProvider = (await $.env.get('MODEL_RATE_PROVIDER'))?.trim()
+  try {
+    const path = await resolveSettingsPath($)
+    if (!path) return parseRateConfig(undefined, envProvider)
+    const text = await $.fs.read(path)
+    return parseRateConfig(text, envProvider)
+  } catch {
+    return parseRateConfig(undefined, envProvider)
   }
 }
 
@@ -257,6 +281,7 @@ export const register: Register = on => {
     const catalog = await read($, catalogAtom)
     const models = catalog.models
     const currentModel = await readCurrentModel($)
+    const rateConfig = await readRateConfig($)
 
     const matches = fuzzySearchModels(models, query, currentModel)
     const windowSize = windowSizeFor(e.props.scroll?.bodyRows ?? e.viewport?.rows)
@@ -369,12 +394,27 @@ export const register: Register = on => {
                 currentModel !== undefined && model.id.toLowerCase() === currentModel.toLowerCase()
               const limits = formatModelLimits(model)
               const tag = modelTag(model)
+              const rateEnabled = rateConfig.enabled !== false
+              const rate = rateEnabled ? resolveRate(model.id, rateConfig, RATE_PROVIDERS) : undefined
               const numPrefix = idx < 9 ? `${idx + 1}. ` : '   '
               const parts = fitRowParts(
                 [
                   { text: `${isSelected ? '❯ ' : '  '}${numPrefix}`, dim: true },
                   { text: isCurrent ? '● ' : '  ', color: isCurrent ? 'success' : undefined },
                   { text: short, weight: isSelected || isCurrent ? 'semibold' : 'regular' },
+                  // Multiplier right after the name; never dropped first. Unknown
+                  // models get a dim x? rather than a guessed coefficient.
+                  ...(rateEnabled
+                    ? [
+                        {
+                          text: `  ${formatRate(rate)}`,
+                          color: rate ? RATE_COLOR : undefined,
+                          dim: !rate,
+                          droppable: false as const,
+                          fixed: true,
+                        },
+                      ]
+                    : []),
                   ...(limits ? [{ text: `  ${limits}`, dim: true, droppable: true }] : []),
                   ...(tag ? [{ text: `  [${tag}]`, color: 'claude' as const, droppable: true }] : []),
                 ],

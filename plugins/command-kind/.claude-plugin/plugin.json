@@ -1,0 +1,9 @@
+{
+  "name": "command-kind",
+  "version": "0.1.0",
+  "description": "Claude Code / menu: tag each slash entry as [技能] (skill) or [命令] (command)",
+  "author": {
+    "name": "claude-pool-kit"
+  },
+  "license": "MIT"
+}

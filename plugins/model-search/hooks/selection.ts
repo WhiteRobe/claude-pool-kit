@@ -110,21 +110,30 @@ export function truncateToWidth(text: string, max: number): string {
   return `${out}…`
 }
 
-/** One piece of a model row: its text and how it is styled. */
+/**
+ * One piece of a model row: its text and how it is styled.
+ *
+ * `color` accepts the engine's semantic names (`claude` / `success` /
+ * `warning`) or any `#RGB` / `#RRGGBB` hex. A name the engine does not know
+ * (e.g. `pink`) is silently dropped, so custom accents must go through hex.
+ */
 export type RowPart = {
   text: string
   /** Dropped, last first, when the row would not fit on one line. */
   droppable?: boolean
-  color?: 'claude' | 'success'
+  /** Shown in full and never truncated (e.g. the multiplier chip). */
+  fixed?: boolean
+  color?: string
   dim?: boolean
   weight?: 'regular' | 'semibold'
 }
 
 /**
  * Keep a model row on one terminal line: drop the optional tail (tag, then
- * limits) and, if it still does not fit, cut the last part that is left.
- * Wrapped rows double the pane's height, which is what made the engine take
- * the arrow keys for scrolling.
+ * limits) and, if it still does not fit, cut the rightmost part that may be
+ * cut while leaving every `fixed` suffix (the multiplier) intact. Wrapped rows
+ * double the pane's height, which is what made the engine take the arrow keys
+ * for scrolling.
  */
 export function fitRowParts(parts: readonly RowPart[], max: number): RowPart[] {
   const kept = parts.map(part => ({ ...part }))
@@ -138,9 +147,21 @@ export function fitRowParts(parts: readonly RowPart[], max: number): RowPart[] {
 
   if (width(kept) <= max) return kept
 
-  const lastIndex = kept.length - 1
-  if (lastIndex < 0) return kept
-  const head = width(kept.slice(0, lastIndex))
-  kept[lastIndex] = { ...kept[lastIndex]!, text: truncateToWidth(kept[lastIndex]!.text, max - head) }
+  // Shrink the rightmost non-fixed part (the model name) so a fixed suffix such
+  // as the rate chip survives in full. Without this the old "cut the last part"
+  // rule cut the multiplier once it sat after the name.
+  let target = -1
+  for (let i = kept.length - 1; i >= 0; i -= 1) {
+    if (!kept[i]!.fixed) {
+      target = i
+      break
+    }
+  }
+  if (target < 0) return kept
+
+  const before = width(kept.slice(0, target))
+  const after = width(kept.slice(target + 1))
+  const budget = max - before - after
+  kept[target] = { ...kept[target]!, text: truncateToWidth(kept[target]!.text, budget) }
   return kept
 }

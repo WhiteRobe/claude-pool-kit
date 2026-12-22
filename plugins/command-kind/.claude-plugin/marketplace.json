@@ -1,0 +1,13 @@
+{
+  "name": "command-kind",
+  "description": "Claude Code / menu: tag each slash entry as [技能] (skill) or [命令] (command)",
+  "owner": {
+    "name": "claude-pool-kit"
+  },
+  "plugins": [
+    {
+      "name": "command-kind",
+      "source": "./"
+    }
+  ]
+}
