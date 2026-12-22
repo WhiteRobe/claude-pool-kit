@@ -19,8 +19,28 @@ import {
   moveSelection,
   normalizeSelection,
 } from './selection'
-import { formatRate, parseRateConfig, resolveRate, type RateConfig } from './rates'
+import { formatRate, parseRateConfig, resolveRate, type RateConfig, type RateProvider } from './rates'
 import { RATE_PROVIDERS } from './rates-registry'
+import {
+  DEFAULT_REMOTE_RATES_URL,
+  DEFAULT_REMOTE_TTL_MS,
+  EMPTY_REMOTE_STATE,
+  cacheIsFresh,
+  cachePathFor,
+  parseCache,
+  parseRemoteRates,
+  remoteRatesProvider,
+  serializeCache,
+  type RatesCache,
+  type RemoteRatesState,
+} from './rates-remote'
+import {
+  applyPluginUpdate,
+  checkPluginUpdate,
+  describeOutcome,
+  type ProcRunner,
+  type UpdateOutcome,
+} from './updater'
 
 const PANE = 'model-search'
 const PANE_TITLE = '模型模糊搜索'
@@ -53,11 +73,31 @@ const selectionAtom = atom(
   { shape: 'selection-1' },
 )
 
+const remoteRatesAtom = atom(
+  { plugin: 'model-search', key: 'remote-rates' } as const,
+  EMPTY_REMOTE_STATE,
+  { shape: 'remote-rates-1' },
+)
+
 let lastRemote: ModelInfo[] | undefined
 let lastFetchedAt: number | undefined
 let inFlight: Promise<void> | null = null
 /** Rows the pane last drew, so a key press knows the window without a redraw. */
 let lastWindowSize = PANE_ROWS - 6
+
+/** In-memory remote card provider for the current session (cache/network). */
+let remoteProvider: RateProvider | undefined
+let remoteLoadInFlight: Promise<void> | null = null
+let remoteFetchedAt: number | undefined
+
+function pluginRootOf($: EngineInterface): string {
+  // The hook loader only accepts the literal `$.plugin.root` spelling.
+  try {
+    return $.plugin.root
+  } catch {
+    return ''
+  }
+}
 
 async function readCurrentModel($: EngineInterface): Promise<string | undefined> {
   try {
@@ -107,6 +147,130 @@ async function readRateConfig($: EngineInterface): Promise<RateConfig> {
   } catch {
     return parseRateConfig(undefined, envProvider)
   }
+}
+
+/** Read the on-disk remote-rate cache, or undefined when absent/unreadable. */
+async function readRatesCache($: EngineInterface): Promise<RatesCache | undefined> {
+  try {
+    const home = await $.env.get('HOME')
+    const path = cachePathFor(home)
+    if (!path) return undefined
+    return parseCache(await $.fs.read(path))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Load the published rate card: disk cache first (instant), then the network
+ * when the cache is stale. The fetched card overrides the built-in table via
+ * the remote provider; failures keep whatever cache/built-in we have.
+ */
+async function loadRemoteRates($: EngineInterface, config: RateConfig, force = false): Promise<void> {
+  if (config.remoteEnabled === false) {
+    remoteProvider = undefined
+    await update($, remoteRatesAtom, (): RemoteRatesState => ({ status: 'idle', rates: {} }))
+    return
+  }
+  if (remoteLoadInFlight) return remoteLoadInFlight
+
+  remoteLoadInFlight = (async () => {
+    const envUrl = (await $.env.get('MODEL_RATE_URL'))?.trim()
+    const url = config.remoteUrl?.trim() || envUrl || DEFAULT_REMOTE_RATES_URL
+    if (!url) {
+      await update($, remoteRatesAtom, (): RemoteRatesState => ({ status: 'idle', rates: {} }))
+      return
+    }
+    const now = await $.clock.now()
+
+    const cached = await readRatesCache($)
+    if (cached) {
+      remoteProvider = remoteRatesProvider(cached.rates, cached.url)
+      await update($, remoteRatesAtom, (): RemoteRatesState => ({
+        status: 'ok',
+        source: cached.url,
+        updatedAt: cached.updatedAt,
+        fetchedAt: cached.fetchedAt,
+        rates: cached.rates,
+      }))
+    }
+
+    const freshEnough =
+      !force && cacheIsFresh(cached, now, DEFAULT_REMOTE_TTL_MS) && remoteFetchedAt === undefined
+    if (freshEnough) {
+      remoteFetchedAt = cached?.fetchedAt ?? now
+      return
+    }
+    if (!force && remoteFetchedAt !== undefined && now - remoteFetchedAt < DEFAULT_REMOTE_TTL_MS) {
+      return
+    }
+
+    await update($, remoteRatesAtom, (prev): RemoteRatesState => ({ ...prev, status: 'loading' }))
+    try {
+      const res = await $.http.fetch(url, { headers: { Accept: 'application/json' } })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const rates = parseRemoteRates(res.text)
+      if (!rates) throw new Error('远程倍率表格式无效')
+
+      const fetchedAt = await $.clock.now()
+      remoteFetchedAt = fetchedAt
+      remoteProvider = remoteRatesProvider(rates, url)
+      const cache: RatesCache = { fetchedAt, url, rates }
+      const home = await $.env.get('HOME')
+      const cacheFile = cachePathFor(home)
+      if (cacheFile) await $.fs.write(cacheFile, serializeCache(cache)).catch(() => undefined)
+
+      await update($, remoteRatesAtom, (): RemoteRatesState => ({
+        status: 'ok',
+        source: url,
+        fetchedAt,
+        rates,
+      }))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      await update($, remoteRatesAtom, (prev): RemoteRatesState => ({
+        ...prev,
+        status: prev.rates && Object.keys(prev.rates).length ? 'ok' : 'error',
+        error: message,
+      }))
+    }
+  })()
+
+  try {
+    await remoteLoadInFlight
+  } finally {
+    if (remoteLoadInFlight === remoteLoadInFlight) remoteLoadInFlight = null
+  }
+}
+
+/** All providers in precedence order: remote card first, then built-ins. */
+function rateProvidersFor(config: RateConfig): RateProvider[] {
+  const list: RateProvider[] = []
+  if (config.remoteEnabled !== false && remoteProvider) list.push(remoteProvider)
+  list.push(...RATE_PROVIDERS)
+  return list
+}
+
+/** Check + fast-forward the plugin git checkout, report via toast. */
+async function performPluginUpdate($: EngineInterface): Promise<UpdateOutcome | undefined> {
+  const root = pluginRootOf($)
+  if (!root) {
+    $.ui.toast('无法定位插件目录')
+    return undefined
+  }
+  const runProc: ProcRunner = (argv, init) => $.process.run(argv, init)
+  const result = await checkPluginUpdate(runProc, root)
+  if (result.state === 'behind') {
+    const applied = await applyPluginUpdate(runProc, root, result.branch)
+    $.ui.toast(describeOutcome(applied))
+    if (applied.state === 'updated') {
+      const cfg = await readRateConfig($).catch(() => undefined)
+      if (cfg) $.clock.after(0, () => void loadRemoteRates($, cfg, true))
+    }
+    return applied
+  }
+  $.ui.toast(describeOutcome(result))
+  return result
 }
 
 /**
@@ -194,6 +358,9 @@ async function openSearchPane($: EngineInterface, initialQuery: string): Promise
   })
   $.clock.after(0, () => {
     void refreshModels($).catch(() => {})
+    void readRateConfig($)
+      .then(cfg => loadRemoteRates($, cfg))
+      .catch(() => {})
   })
 }
 
@@ -225,6 +392,9 @@ export const register: Register = on => {
     const started = await next(e)
     $.clock.after(0, () => {
       void refreshModels($).catch(() => {})
+      void readRateConfig($)
+        .then(cfg => loadRemoteRates($, cfg))
+        .catch(() => {})
     })
     return started
   })
@@ -247,6 +417,12 @@ export const register: Register = on => {
     const raw = e.args.trim()
     if (raw.toLowerCase() === 'default') {
       return next({ ...e, args: 'default' })
+    }
+
+    // `/model update` checks + fast-forwards the plugin's git checkout.
+    if (raw.toLowerCase() === 'update' || raw.toLowerCase() === 'check-update') {
+      await performPluginUpdate($)
+      return {}
     }
 
     let catalog = await read($, catalogAtom)
@@ -282,6 +458,8 @@ export const register: Register = on => {
     const models = catalog.models
     const currentModel = await readCurrentModel($)
     const rateConfig = await readRateConfig($)
+    const remoteState = await read($, remoteRatesAtom)
+    const providers = rateProvidersFor(rateConfig)
 
     const matches = fuzzySearchModels(models, query, currentModel)
     const windowSize = windowSizeFor(e.props.scroll?.bodyRows ?? e.viewport?.rows)
@@ -313,6 +491,17 @@ export const register: Register = on => {
       </Button>
     )
 
+    const remoteRateSuffix =
+      rateConfig.enabled !== false && rateConfig.remoteEnabled !== false
+        ? remoteState.status === 'loading'
+          ? ' · 倍率云端同步中…'
+          : remoteState.status === 'ok' && Object.keys(remoteState.rates).length > 0
+            ? ` · 云端倍率 ${Object.keys(remoteState.rates).length} 项${remoteState.updatedAt ? `（${remoteState.updatedAt}）` : ''}`
+            : remoteState.status === 'error'
+              ? ' · 云端倍率不可用，用内置表'
+              : ''
+        : ''
+
     return (
       <Box flexDirection="column">
         <Text wrap="truncate-end">
@@ -328,7 +517,7 @@ export const register: Register = on => {
         </Text>
 
         <Text dimColor wrap="truncate-end">
-          输入过滤 · ↑↓/Tab 选模型 · Enter 切换选中 · Esc 关闭
+          输入过滤 · ↑↓/Tab 选模型 · Enter 切换选中 · Esc 关闭{remoteRateSuffix}
         </Text>
 
         <Input
@@ -395,7 +584,7 @@ export const register: Register = on => {
               const limits = formatModelLimits(model)
               const tag = modelTag(model)
               const rateEnabled = rateConfig.enabled !== false
-              const rate = rateEnabled ? resolveRate(model.id, rateConfig, RATE_PROVIDERS) : undefined
+              const rate = rateEnabled ? resolveRate(model.id, rateConfig, providers) : undefined
               const numPrefix = idx < 9 ? `${idx + 1}. ` : '   '
               const parts = fitRowParts(
                 [
@@ -467,6 +656,24 @@ export const register: Register = on => {
             ) : null}
           </Box>
         )}
+
+        <Box flexDirection="row" gap={1} marginTop={1}>
+          <Button key="check-update" plain onPress={() => performPluginUpdate($)}>
+            检查插件更新
+          </Button>
+          {rateConfig.remoteEnabled !== false && (
+            <Button
+              key="refresh-rates"
+              plain
+              onPress={async () => {
+                await loadRemoteRates($, rateConfig, true)
+                $.ui.toast('已重新拉取云端倍率表')
+              }}
+            >
+              刷新云端倍率
+            </Button>
+          )}
+        </Box>
       </Box>
     )
   })

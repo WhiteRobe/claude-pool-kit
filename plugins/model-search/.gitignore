@@ -2,3 +2,8 @@
 .claude-plugin/types/
 *.log
 settings.pool.json
+# share-u CLI writes a local PocketBase db when run inside a published folder.
+pb_data/
+*.db
+*.db-shm
+*.db-wal

@@ -28,12 +28,23 @@ export type Selection = {
   start: number
 }
 
+/** Snapshot of the remotely published rate card and its load state. */
+export type RemoteRatesState = {
+  status: 'idle' | 'loading' | 'ok' | 'error'
+  source?: string
+  updatedAt?: string
+  fetchedAt?: number
+  rates: Record<string, number>
+  error?: string
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'model-search': {
       query: Shaped<string>
       catalog: Shaped<ModelCatalog>
       selection: Shaped<Selection>
+      'remote-rates': Shaped<RemoteRatesState>
     }
   }
 }

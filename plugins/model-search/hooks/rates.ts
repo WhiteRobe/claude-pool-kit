@@ -39,9 +39,13 @@ export type RateConfig = {
   providerIds?: string[]
   /** Inline `core-model-name -> multiplier` overrides, checked first. */
   inline?: Record<string, number>
+  /** Whether to fetch the published remote card (default true). */
+  remoteEnabled: boolean
+  /** Remote card URL; falls back to the share-u default. */
+  remoteUrl?: string
 }
 
-export const DEFAULT_RATE_CONFIG: RateConfig = { enabled: true }
+export const DEFAULT_RATE_CONFIG: RateConfig = { enabled: true, remoteEnabled: true }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -191,6 +195,12 @@ export function parseRateConfig(text: string | undefined, envProvider?: string):
   const block = isRecord(raw) && isRecord(raw.modelRates) ? raw.modelRates : undefined
   if (block) {
     if (block.enabled === false) config.enabled = false
+    if (block.remote === false || block.remoteEnabled === false) config.remoteEnabled = false
+    if (typeof block.remoteUrl === 'string' && block.remoteUrl.trim()) {
+      config.remoteUrl = block.remoteUrl.trim()
+    } else if (typeof block.url === 'string' && block.url.trim()) {
+      config.remoteUrl = block.url.trim()
+    }
 
     if (typeof block.provider === 'string' && block.provider.trim()) {
       config.providerIds = [block.provider.trim()]

@@ -70,6 +70,33 @@ models the built-in card lacks (keys match the normalized core name, so
 The chip color is the hex `#ff79c6` because this engine silently drops the color
 name `pink` (verified in a real pty); custom accents must use hex.
 
+### Remote rate card (update coefficients without shipping code)
+
+Besides the built-in table and inline `rates`, the pane can fetch a published
+JSON card and cache it under `~/.claude/cache/model-search/rates.json` (6 h TTL).
+Resolution order is: inline `rates` → remote card → built-in providers. The
+generic plugin ships no default remote URL; configure one with
+`modelRates.remoteUrl` or the `MODEL_RATE_URL` env var:
+
+```json
+"modelRates": { "remoteUrl": "https://example.com/rates.json" }
+```
+
+The card is `{ "rates": { "glm-5.4": 11.5, "gpt-6-astra": 45.0 } }`. A
+`remote: false` / `remoteEnabled: false` turns fetching off; any network/parse
+failure falls back to the cache and then the built-in table. The pane footer
+shows the card's item count and `updatedAt`, and a **刷新云端倍率** button forces
+a refetch.
+
+### Self-update of the plugin code
+
+When the plugin folder is a git checkout (the `--link` install or a stow
+directory symlink), the footer **检查插件更新** button or `/model update` runs
+`git fetch origin <branch>` and `git merge --ff-only`, reports the toast result,
+and never overwrites local changes (a blocking dirty tree is reported with git's
+message). Reload plugins / restart to apply. A copied, non-git install is told it
+is unsupported.
+
 ## Model sources
 
 Models are discovered automatically; nothing is hard-coded.

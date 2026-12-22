@@ -120,9 +120,16 @@ describe('formatting', () => {
 })
 
 describe('parseRateConfig', () => {
-  test('defaults to enabled with no block', () => {
-    expect(parseRateConfig(undefined, undefined)).toEqual({ enabled: true })
+  test('defaults to enabled with remote on and no block', () => {
+    expect(parseRateConfig(undefined, undefined)).toMatchObject({ enabled: true, remoteEnabled: true })
     expect(parseRateConfig('not json', undefined).enabled).toBe(true)
+  })
+
+  test('parses remote toggle and url', () => {
+    const off = parseRateConfig(JSON.stringify({ modelRates: { remote: false } }))
+    expect(off.remoteEnabled).toBe(false)
+    const url = parseRateConfig(JSON.stringify({ modelRates: { remoteUrl: 'https://x/r.json' } }))
+    expect(url.remoteUrl).toBe('https://x/r.json')
   })
 
   test('parses provider / providers / rates and enabled', () => {
