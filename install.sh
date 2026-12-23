@@ -29,7 +29,7 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [options]
 
-Install statusline-pool, model-search, list-session & command-kind plugins, configure
+Install statusline-pool, model-search, list-session, command-kind & cache-keeper plugins, configure
 settings.pool.json, register local marketplaces in ~/.claude/settings.json (disabled for
 default claude), and install the `cla` shell alias.
 
@@ -111,6 +111,7 @@ install_plugin "statusline-pool"
 install_plugin "model-search"
 install_plugin "list-session"
 install_plugin "command-kind"
+install_plugin "cache-keeper"
 
 # Interactive prompts only when attached to a TTY and not --non-interactive
 if [[ "$NON_INTERACTIVE" -eq 0 && -t 0 && ! -f "$POOL_SETTINGS" ]]; then
@@ -179,7 +180,7 @@ user_path = os.environ["INSTALL_USER_SETTINGS"]
 user_cfg = read_json(user_path)
 
 mkts = user_cfg.setdefault("extraKnownMarketplaces", {})
-for name in ("statusline-pool", "model-search", "list-session", "command-kind"):
+for name in ("statusline-pool", "model-search", "list-session", "command-kind", "cache-keeper"):
     mkts[name] = {
         "source": {
             "source": "directory",
@@ -188,7 +189,7 @@ for name in ("statusline-pool", "model-search", "list-session", "command-kind"):
     }
 
 enabled = user_cfg.setdefault("enabledPlugins", {})
-for name in ("statusline-pool", "model-search", "list-session", "command-kind"):
+for name in ("statusline-pool", "model-search", "list-session", "command-kind", "cache-keeper"):
     key = f"{name}@{name}"
     if key not in enabled:
         enabled[key] = False
@@ -208,6 +209,7 @@ pool_enabled["statusline-pool@statusline-pool"] = True
 pool_enabled["model-search@model-search"] = True
 pool_enabled["list-session@list-session"] = True
 pool_enabled["command-kind@command-kind"] = True
+pool_enabled["cache-keeper@cache-keeper"] = True
 
 env = pool_cfg.setdefault("env", {})
 base_url = os.environ["INSTALL_BASE_URL"].strip()
@@ -360,6 +362,7 @@ if command -v claude >/dev/null 2>&1; then
   claude plugin validate "$MODS_DIR/model-search" >/dev/null && echo "[ok] model-search validated"
   claude plugin validate "$MODS_DIR/list-session" >/dev/null && echo "[ok] list-session validated"
   claude plugin validate "$MODS_DIR/command-kind" >/dev/null && echo "[ok] command-kind validated"
+  claude plugin validate "$MODS_DIR/cache-keeper" >/dev/null && echo "[ok] cache-keeper validated"
 else
   echo "[warn] `claude` CLI not found on PATH; skipped plugin validation."
 fi

@@ -1,0 +1,6 @@
+{
+  "name": "cache-keeper",
+  "description": "空闲时延长提示词缓存",
+  "owner": { "name": "claude-pool-kit" },
+  "plugins": [{ "name": "cache-keeper", "source": "./" }]
+}

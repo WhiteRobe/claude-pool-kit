@@ -4,7 +4,7 @@ When a user hands you this repository and asks you to deploy / install `cla` (or
 
 ## Goal
 
-Deploy `statusline-pool`, `model-search`, `list-session` and `command-kind` for the user's own Anthropic-compatible model gateway, configure `~/.claude/settings.pool.json` + shell alias `cla`, keep default `claude` untouched, and verify the installation.
+Deploy `statusline-pool`, `model-search`, `list-session`, `command-kind` and `cache-keeper` for the user's own Anthropic-compatible model gateway, configure `~/.claude/settings.pool.json` + shell alias `cla`, keep default `claude` untouched, and verify the installation.
 
 ## Step 1: Collect user-specific parameters (ask once if missing)
 
@@ -54,10 +54,12 @@ Run all of the following checks:
    claude plugin test ~/.claude/mods/list-session
    claude plugin validate ~/.claude/mods/command-kind
    claude plugin test ~/.claude/mods/command-kind
+   claude plugin validate ~/.claude/mods/cache-keeper
+   claude plugin test ~/.claude/mods/cache-keeper
    ```
 2. **Settings sanity check**:
-   - Confirm `~/.claude/settings.json` has `statusline-pool`, `model-search`, `list-session` and `command-kind` under `extraKnownMarketplaces`, and all set to `false` under `enabledPlugins` (so default `claude` is unaffected).
-   - Confirm `~/.claude/settings.pool.json` is valid JSON, mode `600`, has both plugins set to `true`, has `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set (prevents the `Model "..." isn't recognized` warning), and contains the user's models under `modelPicker.options`.
+   - Confirm `~/.claude/settings.json` has `statusline-pool`, `model-search`, `list-session`, `command-kind` and `cache-keeper` under `extraKnownMarketplaces`, and all set to `false` under `enabledPlugins` (so default `claude` is unaffected).
+   - Confirm `~/.claude/settings.pool.json` is valid JSON, mode `600`, has all five plugins set to `true`, has `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set (prevents the `Model "..." isn't recognized` warning), and contains the user's models under `modelPicker.options`.
    - Confirm the user's shell rc (`~/.zshrc` or `~/.bashrc`) has the `cla` alias pointing to `--settings ~/.claude/settings.pool.json`.
 3. **Never print or commit raw API keys** in logs, summaries, or git commits.
 

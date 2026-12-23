@@ -1,0 +1,15 @@
+{
+  "name": "cache-keeper",
+  "version": "0.1.0",
+  "description": "主对话空闲时，赶在提示词缓存到期前重放一次请求来延长缓存，不写进对话",
+  "author": { "name": "claude-pool-kit" },
+  "license": "MIT",
+  "userConfig": {
+    "minTokens": { "type": "number", "title": "最小上下文", "description": "上下文少于这么多 token 时不续期", "default": 50000 },
+    "claudeIdleMinutes": { "type": "number", "title": "Claude 续期间隔（分钟）", "description": "从最后一次请求发出算起，只在缓存时长为 1 小时时生效", "default": 54 },
+    "claudeTimes": { "type": "number", "title": "Claude 最多续几次", "description": "每段空闲的上限，0 表示不续", "default": 3 },
+    "glmIdleMinutes": { "type": "number", "title": "GLM 续期间隔（分钟）", "description": "从最后一次请求发出算起", "default": 5 },
+    "glmTtlMinutes": { "type": "number", "title": "GLM 缓存时长（分钟）", "description": "超过这个时间就当作已经过期，不再续", "default": 6 },
+    "glmTimes": { "type": "number", "title": "GLM 最多续几次", "description": "每段空闲的上限，0 表示不续。按套餐积分计算，超过 3 次一定亏", "default": 0 }
+  }
+}

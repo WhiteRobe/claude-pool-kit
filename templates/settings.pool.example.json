@@ -5,7 +5,8 @@
     "statusline-pool@statusline-pool": true,
     "model-search@model-search": true,
     "list-session@list-session": true,
-    "command-kind@command-kind": true
+    "command-kind@command-kind": true,
+    "cache-keeper@cache-keeper": true
   },
   "model": "YOUR_DEFAULT_MODEL_ID",
   "env": {

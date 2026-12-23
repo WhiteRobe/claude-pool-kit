@@ -1,6 +1,6 @@
 # claude-pool-kit
 
-面向 **自定义模型网关 / 多模型聚合池** 的 Claude Code 增强插件套件与一键部署方案，包含四个解耦插件：
+面向 **自定义模型网关 / 多模型聚合池** 的 Claude Code 增强插件套件与一键部署方案，包含五个解耦插件：
 
 1. **`statusline-pool`**（动态多模型状态栏）
    - 自动从 `<ANTHROPIC_BASE_URL>/v1/models` 拉取各模型的真实上下文窗口与最大输出上限，按当前模型实时计算 `CTX` 占比并标注真实窗口（如 `1.0M`、`800k`、`224k`）。
@@ -17,8 +17,10 @@
    - `/list-session`：把所有项目的会话按最近对话时间从新到旧排成表，列出序号、最近对话时间、轮次、会话 ID、目录、开场话题，当前会话会标出来。只读，不改任何会话文件。
 4. **`command-kind`**（`/` 菜单标注技能和命令）
    - 在 `/` 菜单和 `/help` 里给每个条目的描述前加 `[技能]` 或 `[命令]`：来自 `skills/` 的（含内置技能）标「技能」，`commands/*.md`、插件注册的命令和内置命令标「命令」，不用再猜哪个是哪个。
+5. **`cache-keeper`**（空闲时延长提示词缓存）
+   - 主对话空闲时，赶在缓存到期前重放一次请求，让缓存重新计时，不写进对话。Claude 的 1 小时缓存每 54 分钟续一次，最多 3 次；GLM 默认不续，可以在插件选项里打开；其他模型不续。
 
-前两个插件通过 `--settings ~/.claude/settings.pool.json` **仅对 `cla` 生效**，在 `~/.claude/settings.json` 中默认关闭，完全不干扰原版 `claude`；`list-session` 和 `command-kind` 不依赖网关，默认也在 `cla` 下启用。
+前两个插件通过 `--settings ~/.claude/settings.pool.json` **仅对 `cla` 生效**，在 `~/.claude/settings.json` 中默认关闭，完全不干扰原版 `claude`；`list-session`、`command-kind` 和 `cache-keeper` 不依赖网关，默认也在 `cla` 下启用。平时用原版 `claude` 跑 Claude 模型的，建议在 `~/.claude/settings.json` 里把 `cache-keeper@cache-keeper` 改成 `true`，它对 Claude 最有用。
 
 ---
 
@@ -66,7 +68,7 @@ cla
 
 ## 方式三：手动配置与 `cla` 启动命令
 
-1. 将需要的插件目录（`plugins/statusline-pool`、`plugins/model-search`、`plugins/list-session`、`plugins/command-kind`）复制到 `~/.claude/mods/`。
+1. 将需要的插件目录（`plugins/statusline-pool`、`plugins/model-search`、`plugins/list-session`、`plugins/command-kind`、`plugins/cache-keeper`）复制到 `~/.claude/mods/`。
 2. 在 `~/.claude/settings.json` 中登记本地目录市场（并保持默认关闭，不影响原版 `claude`）：
    ```json
    {
