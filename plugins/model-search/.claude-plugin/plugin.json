@@ -1,6 +1,6 @@
 {
   "name": "model-search",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fuzzy search pane for /model backed by any Anthropic-compatible gateway",
   "author": {
     "name": "claude-pool-kit"

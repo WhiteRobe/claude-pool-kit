@@ -161,7 +161,7 @@ export const register: Register = (on, options) => {
   }
   const k: Keeper = {
     minTokens: num('minTokens', 50_000),
-    claude: { name: 'claude', idleMs: num('claudeIdleMinutes', 54) * MIN, ttlMs: 60 * MIN, times: num('claudeTimes', 3) },
+    claude: { name: 'claude', idleMs: num('claudeIdleMinutes', 54) * MIN, ttlMs: 60 * MIN, times: num('claudeTimes', 8) },
     glm: { name: 'glm', idleMs: num('glmIdleMinutes', 5) * MIN, ttlMs: num('glmTtlMinutes', 6) * MIN, times: num('glmTimes', 0) },
     gen: 0,
     sentAt: 0,

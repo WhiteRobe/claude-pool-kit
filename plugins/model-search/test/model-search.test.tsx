@@ -14,6 +14,7 @@ import {
   parseSettingsPoolModels,
   shortModelName,
 } from '../hooks/models'
+import { rowNumber } from '../hooks/selection'
 import {
   directionForProposal,
   displayWidth,
@@ -306,6 +307,18 @@ describe('fuzzy matching and model helpers', () => {
         ownedBy: 'alice',
       },
     ])
+  })
+
+  test('numbers every row, right-aligned to the widest number in the list', () => {
+    expect([0, 1, 8].map(i => rowNumber(i, 9))).toEqual(['1. ', '2. ', '9. '])
+    expect([0, 8, 9, 16].map(i => rowNumber(i, 17))).toEqual([' 1. ', ' 9. ', '10. ', '17. '])
+    expect([98, 99, 100].map(i => rowNumber(i, 101))).toEqual([' 99. ', '100. ', '101. '])
+
+    // Whatever the list's length, every number takes the same number of cells.
+    for (const total of [1, 9, 10, 17, 99, 100, 1234]) {
+      const widths = new Set(Array.from({ length: total }, (_, i) => rowNumber(i, total).length))
+      expect(widths.size).toBe(1)
+    }
   })
 
   test('parses modelPicker.options from local pool settings', () => {

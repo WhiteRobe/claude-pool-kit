@@ -1,9 +1,10 @@
 {
   "name": "list-session",
-  "version": "0.2.0",
-  "description": "/list-session: list every project's sessions as a table (newest first)",
+  "version": "0.6.1",
+  "description": "/list-session: every project's sessions as an interactive table (tick, sort, size, delete)",
   "author": {
     "name": "claude-pool-kit"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/index.d.ts"
 }

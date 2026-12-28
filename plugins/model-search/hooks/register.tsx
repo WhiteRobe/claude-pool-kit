@@ -18,6 +18,7 @@ import {
   fitRowParts,
   moveSelection,
   normalizeSelection,
+  rowNumber,
 } from './selection'
 import { formatRate, parseRateConfig, resolveRate, type RateConfig, type RateProvider } from './rates'
 import { RATE_PROVIDERS } from './rates-registry'
@@ -585,7 +586,7 @@ export const register: Register = on => {
               const tag = modelTag(model)
               const rateEnabled = rateConfig.enabled !== false
               const rate = rateEnabled ? resolveRate(model.id, rateConfig, providers) : undefined
-              const numPrefix = idx < 9 ? `${idx + 1}. ` : '   '
+              const numPrefix = rowNumber(idx, matches.length)
               const parts = fitRowParts(
                 [
                   { text: `${isSelected ? '❯ ' : '  '}${numPrefix}`, dim: true },

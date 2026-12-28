@@ -33,6 +33,8 @@ the catalog comes from your gateway and/or your local pool settings.
   typing `5.4`, `6.2`, or `m4` after focus leaves the input cannot switch models.
   Use `↑↓` / `Tab` to move the selection and `Enter` to switch to the selected
   row, or click a row.
+- **Every row is numbered**, past the ninth too, right-aligned so the names line
+  up. A number is only a label, never a hotkey.
 - **Pink multiplier chip**: every row can show the billing deduction coefficient
   right after the name, e.g. `glm-5.4 x11.5`. The built-in table is the
   ByteDance / Coze rate card; models absent from it render a dim `x?` rather than

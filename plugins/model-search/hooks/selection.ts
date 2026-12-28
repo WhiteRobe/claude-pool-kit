@@ -15,6 +15,17 @@ export type { Selection }
 
 export const EMPTY_SELECTION: Selection = { index: 0, start: 0 }
 
+/**
+ * What a row starts with: its number. Every row carries one, past the ninth,
+ * and the digits are right-aligned to the widest number in a list of `total`
+ * rows, so the model names line up once the numbers take two cells. A number
+ * is only a number, never a hotkey (see the README).
+ */
+export function rowNumber(index: number, total: number): string {
+  const widest = String(Math.max(1, Math.trunc(total) || 1)).length
+  return `${String(index + 1).padStart(widest)}. `
+}
+
 const clamp = (n: number, lo: number, hi: number) => Math.min(Math.max(n, lo), hi)
 
 /**

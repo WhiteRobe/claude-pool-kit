@@ -47,7 +47,7 @@ async function step($: Engine, agentId?: string) {
   for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 3, ...(agentId ? { agentId } : {}) })) {}
 }
 
-test('Claude：每 54 分钟续一次，三次后停，并还原空闲压缩门槛', async ($, on) => {
+test('Claude：每 54 分钟续一次，八次后停，并还原空闲压缩门槛', async ($, on) => {
   const { clock, s } = engine(on)
   s.env.set(COMPACT, '150000')
   await step($)
@@ -55,9 +55,9 @@ test('Claude：每 54 分钟续一次，三次后停，并还原空闲压缩门�
   await clock.advance(53 * MIN)
   expect(s.forks.length).toBe(0)
   await clock.advance(20 * 60 * MIN)
-  expect(s.forks).toEqual([54 * MIN, 108 * MIN, 162 * MIN])
+  expect(s.forks).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(n => n * 54 * MIN))
   expect(s.env.get(COMPACT)).toBe('150000')
-  expect(s.status.at(-1)).toContain('3/3')
+  expect(s.status.at(-1)).toContain('8/8')
 })
 
 test('GLM：按配置的间隔和次数续，不动空闲压缩', { options: { glmIdleMinutes: 8, glmTtlMinutes: 10, glmTimes: 2 } }, async ($, on) => {
@@ -100,7 +100,7 @@ test('从请求发出时计时；用户回来后重新开始', async ($, on) => 
   await clock.advance(53 * MIN)
   expect(s.forks.length).toBe(1)
   await clock.advance(20 * 60 * MIN)
-  expect(s.forks.length).toBe(4)
+  expect(s.forks.length).toBe(9)
 })
 
 test('子智能体的请求不影响计时', async ($, on) => {

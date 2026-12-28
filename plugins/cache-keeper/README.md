@@ -6,7 +6,7 @@
 
 | 模型 | 行为 |
 | --- | --- |
-| Claude，1 小时缓存 | 第 54、108、162 分钟各续一次，按官方的计时规则，缓存最多保留到约 3 小时 42 分钟 |
+| Claude，1 小时缓存 | 每 54 分钟续一次，最多 8 次，按官方的计时规则，缓存最多保留到约 8 小时 12 分钟 |
 | GLM | 默认不续，把选项 `glmTimes` 改成 1 以上打开 |
 | 5 分钟缓存的 Claude，以及其他模型 | 不续 |
 
@@ -31,14 +31,14 @@ Claude 续期期间会把 `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` 调到够不着�
 | --- | --- | --- |
 | `minTokens` | 50000 | 上下文少于这么多 token 时不续 |
 | `claudeIdleMinutes` | 54 | Claude 的续期间隔 |
-| `claudeTimes` | 3 | Claude 每段空闲最多续几次，0 表示不续 |
+| `claudeTimes` | 8 | Claude 每段空闲最多续几次，0 表示不续 |
 | `glmIdleMinutes` | 5 | GLM 的续期间隔 |
 | `glmTtlMinutes` | 6 | GLM 的缓存时长，超过就当作已经过期 |
 | `glmTimes` | 0 | GLM 每段空闲最多续几次，0 表示不续 |
 
 ## 排查
 
-续期后状态栏显示「缓存已续 1/3 次，保留到 21:42」。用 `claude --debug-file <路径>` 启动，日志里搜 `cache-keeper:`，能看到每次续期读取、写入和未缓存的 token 数，以及停止的原因。
+续期后状态栏显示「缓存已续 1/8 次，保留到 21:42」。用 `claude --debug-file <路径>` 启动，日志里搜 `cache-keeper:`，能看到每次续期读取、写入和未缓存的 token 数，以及停止的原因。
 
 ## 安装
 
