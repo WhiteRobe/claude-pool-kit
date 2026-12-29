@@ -12,7 +12,7 @@ A model-aware Claude Code status line plugin for custom Anthropic-compatible gat
 
 - **Generic pool model** (with `/v1/models` metadata):
   ```
-  gpt-5 CTX █░░░░ 20% 800k · OUT 128k · TPS 150 TTFT 0.8s
+  gpt-5 CTX █░░░░ 20% 800k · 共享池 OUT 128k · TPS 150 TTFT 0.8s
   ```
 - **GLM model with `ZAI_AUTH_TOKENS` configured**:
   ```
@@ -36,10 +36,14 @@ A model-aware Claude Code status line plugin for custom Anthropic-compatible gat
 2. **Dynamic `/v1/models` metadata**:
    - Requests `<ANTHROPIC_BASE_URL>/v1/models` (automatically handles URLs with or without a trailing `/v1`, using `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`) to discover real `context_window` and `max_output_tokens`.
    - Before `/v1/models` arrives, falls back cleanly to the engine's `usage.context.window`.
-3. **Optional provider quota meters with graceful degradation (`hooks/quota.ts`)**:
+3. **Quotas reported by the gateway**: a gateway that answers `<base>/v1/magpie/quotas`
+   (magpie does) needs no extra keys. Plans show 5H / 7D, prepaid providers show the
+   balance, matched by the first part of the model id. Without that endpoint it is
+   asked again only every 30 minutes.
+4. **Optional provider quota meters with graceful degradation (`hooks/quota.ts`)**:
    - Matches Zhipu GLM models (e.g. `glm-5.4`, `pool/alice:glm-5.4`, `zhipu/glm-5.4`, excluding Volcengine Ark routed `ark-glm*`) to `zai`, and MiniMax models (`minimax-m4`, `MiniMax-M4`, `pool/alice:minimax-m4`) to `minimax`.
    - Only queries and renders 5H/7D quota bars when `ZAI_AUTH_TOKENS` or `MINIMAX_AUTH_TOKEN` is configured; otherwise degrades cleanly to `OUT <maxOut>` (or omits the middle block if unavailable) and makes zero quota API calls.
-4. **Per-model TPS and median TTFT**:
+5. **Per-model TPS and median TTFT**:
    - Measures generation speed per model within the current session; switching models immediately displays that model's own figures without leaking previous models' numbers.
 
 ## Environment variables

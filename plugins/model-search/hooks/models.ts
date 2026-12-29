@@ -9,6 +9,8 @@ const positiveNumber = (v: unknown): number | undefined =>
 const nonEmptyString = (v: unknown): string | undefined =>
   typeof v === 'string' && v.trim() ? v.trim() : undefined
 
+const VARIANT = /^(free|batch|flex|nitro|floor|extended|thinking|online|exacto|beta|latest|\d+(\.\d+)?[bk])$/i
+
 /** Parsed parts of a model id that follows the gateway's naming convention. */
 export type ModelIdParts = {
   /** Optional leading namespace, e.g. `pool` in `pool/alice:glm-5.4`. */
@@ -39,7 +41,8 @@ export function parseModelId(id: string): ModelIdParts {
 
   let member: string | undefined
   const colon = rest.indexOf(':')
-  if (colon > 0) {
+  // `vendor/model:free` and `qwen3:8b` end in a variant, not in a member's model.
+  if (colon > 0 && !rest.slice(0, colon).includes('/') && !VARIANT.test(rest.slice(colon + 1))) {
     member = rest.slice(0, colon)
     rest = rest.slice(colon + 1)
   }
@@ -56,25 +59,55 @@ export function shortModelName(id: string): string {
   return parseModelId(id).model
 }
 
+/** Provider name of an entry any member's key may be given: `pool/<model>`. */
+export const SHARED_PROVIDER = '共享'
+/** Provider name of a gateway routing group: `group/<id>`. */
+export const GROUP_PROVIDER = '路由组'
+
 /**
- * Dedicated member tag for a model, or `undefined` when it is shared.
- * `<prefix>/<member>:<model>` and `<member>:<model>` both yield `<member>`.
+ * Who a row belongs to, drawn as `[provider] model`. Read from the id, which is
+ * what the gateway routes on:
+ *
+ * - `pool/alice:glm-5.4`          -> `alice`
+ * - `pool/gpt-6.2-astra`          -> `共享`
+ * - `group/auto`                  -> `路由组`
+ * - `openrouter/openai/gpt-6-sol` -> `openrouter`
+ *
+ * `owned_by` is only asked for an id with no prefix: for a pooled model a
+ * gateway may report whichever node is listed first (`peer-…`), which says
+ * nothing about who serves the request.
  */
-export function modelTag(model: ModelInfo): string | undefined {
+export function modelProvider(model: ModelInfo): string {
   const { namespace, member } = parseModelId(model.id)
   if (member) return member
-
+  const ns = namespace?.toLowerCase()
+  if (ns === 'pool') return SHARED_PROVIDER
+  if (ns === 'group') return GROUP_PROVIDER
+  if (namespace) return namespace
   const owner = model.ownedBy?.trim()
-  if (!owner) return undefined
-  const lower = owner.toLowerCase()
-  if (lower === 'pool' || lower === (namespace ?? '').toLowerCase()) return undefined
-  return owner
+  return owner && !/^peer-/i.test(owner) && owner.toLowerCase() !== 'pool' ? owner : SHARED_PROVIDER
+}
+
+/** A model id without the `[1m]` suffix Claude Code keeps to itself, for comparing with a catalog id. */
+export const plainModelId = (id: string): string => id.trim().replace(/\[[^\]]*\]$/, '').toLowerCase()
+
+/** Rows of one provider together, providers in the order the gateway first names them. */
+export function groupByProvider(models: readonly ModelInfo[]): ModelInfo[] {
+  const groups = new Map<string, ModelInfo[]>()
+  for (const model of models) {
+    const key = modelProvider(model)
+    const list = groups.get(key)
+    if (list) list.push(model)
+    else groups.set(key, [model])
+  }
+  return [...groups.values()].flat()
 }
 
 /** Format a token count cleanly: e.g. 1048576 -> `1.0M`, 131072 -> `128k`, 800000 -> `800k`. */
 export function formatTokens(n: number | undefined): string {
   if (n === undefined || !Number.isFinite(n) || n <= 0) return ''
-  const binary = n % 1024 === 0
+  // 128000 divides by both; a round thousand is meant as one.
+  const binary = n % 1024 === 0 && n % 1000 !== 0
   if (n >= 1_000_000) {
     const base = binary ? 1_048_576 : 1_000_000
     return `${(n / base).toFixed(1)}M`
@@ -243,4 +276,60 @@ export function mergeModels(
   }
 
   return order.map(k => byId.get(k)!)
+}
+
+// ─── One catalog per endpoint ────────────────────────────────────────────────
+
+/** FNV-1a, enough to tell endpoints apart in a file name without writing the key down. */
+function shortHash(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0
+  return h.toString(16).padStart(8, '0')
+}
+
+/**
+ * Identity of a catalog: the address and the key. Two keys on one address may
+ * see different models, so neither may borrow the other's list.
+ */
+export function endpointKey(endpoint: { url: string; headers: Record<string, string> }): string {
+  return shortHash(`${endpoint.url}\n${endpoint.headers.Authorization ?? endpoint.headers['x-api-key'] ?? ''}`)
+}
+
+/** Where the last list an endpoint returned is kept, for when it cannot be reached. */
+export function catalogCachePath(home: string | undefined, key: string): string | undefined {
+  const base = home?.trim().replace(/\/+$/, '')
+  return base ? `${base}/.claude/cache/model-search/catalog-${key}.json` : undefined
+}
+
+const hostOf = (url: string | undefined): string | undefined => {
+  try {
+    return new URL((url ?? '').trim()).host.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether a local settings file describes the endpoint this session talks to.
+ * Its `env` names an address and a key; a file for another gateway must lend
+ * neither its model list nor its rates. The scheme is not compared, since a
+ * launcher may upgrade it. A file that names neither is taken as it is.
+ */
+export function settingsMatchEndpoint(
+  text: string,
+  baseUrl: string | undefined,
+  token: string | undefined,
+): boolean {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return false
+  }
+  const env = isRecord(raw) && isRecord(raw.env) ? raw.env : {}
+  const fileUrl = nonEmptyString(env.ANTHROPIC_BASE_URL)
+  const fileToken = nonEmptyString(env.ANTHROPIC_AUTH_TOKEN) ?? nonEmptyString(env.ANTHROPIC_API_KEY)
+  if (fileUrl && hostOf(fileUrl) !== hostOf(baseUrl)) return false
+  if (fileToken && token?.trim() && fileToken !== token.trim()) return false
+  return true
 }

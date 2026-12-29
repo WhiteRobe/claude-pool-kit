@@ -7,7 +7,11 @@ import { findExactModel, fuzzySearchModels } from '../hooks/fuzzy'
 import {
   formatModelLimits,
   formatTokens,
-  modelTag,
+  modelProvider,
+  catalogCachePath,
+  endpointKey,
+  groupByProvider,
+  settingsMatchEndpoint,
   modelsEndpointOf,
   parseModelId,
   parseModelsResponse,
@@ -266,8 +270,8 @@ describe('fuzzy matching and model helpers', () => {
 
     expect(shortModelName('pool/alice:glm-5.4')).toBe('glm-5.4')
     expect(shortModelName('pool/gpt-6.2-astra')).toBe('gpt-6.2-astra')
-    expect(modelTag(MOCK_MODELS[0]!)).toBe('alice')
-    expect(modelTag(MOCK_MODELS.find(m => m.id === 'pool/gpt-6.2-astra')!)).toBeUndefined()
+    expect(modelProvider(MOCK_MODELS[0]!)).toBe('alice')
+    expect(modelProvider(MOCK_MODELS.find(m => m.id === 'pool/gpt-6.2-astra')!)).toBe('共享')
   })
 
   test('formats token counts, limits and endpoints accurately', () => {
@@ -487,7 +491,7 @@ describe('/model command interception and pane interaction', () => {
     await $.command.run(cmd(''))
     await h.clock.advance(10)
 
-    expect(h.httpRequests).toEqual([])
+    expect(h.httpRequests.filter(r => r.url.includes('/v1/models'))).toEqual([])
     const ui = await $.ui.mount(PANE)
     expect((await ui.find({ text: /匹配 2 \/ 2 个模型/ }))?.text).toContain('glm-5.4')
     await ui.unmount()
@@ -505,7 +509,7 @@ describe('/model command interception and pane interaction', () => {
       }),
     ).toBeDefined()
     expect(await ui.find({ key: 'refresh-models' })).toBeDefined()
-    expect(h.httpRequests).toEqual([])
+    expect(h.httpRequests.filter(r => r.url.includes('/v1/models'))).toEqual([])
 
     // The refresh button picks up settings that appear after the pane opened.
     h.settings = JSON.stringify({

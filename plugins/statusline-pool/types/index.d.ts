@@ -31,6 +31,8 @@ export type Account = {
   isCurrent: boolean
   /** Five-hour first, then weekly. A window the account does not report is absent, not zero. */
   windows: QuotaWindow[]
+  /** What is left of a prepaid balance as the vendor writes it (`$10.57`); accounts billed by plan have none. */
+  balance?: string
   /** When this account's reading was last fetched successfully (epoch ms). */
   checkedAt?: number
   /** Present when the account cannot be used now; null when recovery time is unknown. */
@@ -62,6 +64,8 @@ export type ProviderQuota = {
 
 /** Independent quota caches keyed by provider. */
 export type PoolQuotas = {
+  /** Every upstream the gateway itself reports for this key, by provider id. */
+  gateway?: { providers: Record<string, Account[]>; at: number } | null
   zai?: ProviderQuota | null
   minimax?: ProviderQuota | null
 }

@@ -1,5 +1,5 @@
 import type { ModelInfo } from '../types'
-import { shortModelName } from './models'
+import { groupByProvider, modelProvider, plainModelId, shortModelName } from './models'
 
 const isSep = (ch: string) => ch === '/' || ch === ':' || ch === '-' || ch === '.' || ch === '_' || ch === ' '
 const isDigit = (ch: string) => ch >= '0' && ch <= '9'
@@ -144,6 +144,9 @@ function scoreModelToken(token: string, model: ModelInfo): number | null {
     return boosted
   }
 
+  // `[provider]` is what the row shows, so typing it finds the row.
+  if (modelProvider(model).toLowerCase().includes(token)) return 2_700 - full.length * 2
+
   // Only allow full-id fallback on contiguous substrings (e.g. `pool`, `pool/alice`).
   if (fullSubstringIdx !== -1) {
     const startBonus = isWordBoundary(full, fullSubstringIdx) ? 400 : 0
@@ -179,11 +182,11 @@ export function fuzzySearchModels(
     .split(/\s+/)
     .filter(Boolean)
 
-  const currentLower = currentModel?.trim().toLowerCase()
+  const currentLower = currentModel ? plainModelId(currentModel) : undefined
 
   if (tokens.length === 0) {
-    if (!currentLower) return [...models]
-    const list = [...models]
+    const list = groupByProvider(models)
+    if (!currentLower) return list
     const idx = list.findIndex(m => m.id.toLowerCase() === currentLower)
     if (idx > 0) {
       const [curr] = list.splice(idx, 1)

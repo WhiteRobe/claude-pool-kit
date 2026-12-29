@@ -101,7 +101,12 @@ export function modelLabel(id: string, short = false): string {
   const stripped = id.trim().replace(/^pool\//i, '')
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/i.exec(stripped)
   const family = m?.[1]
-  if (!m || !family) return short ? cut(stripped, MODEL_COLUMNS) : stripped
+  if (!m || !family) {
+    if (!short) return stripped
+    // `openrouter/openai/gpt-6-sol`: the provider and the model matter in 24 columns, the vendor between them does not.
+    const parts = stripped.replace(/\[[^\]]*\]$/, '').split('/')
+    return cut(parts.length > 2 ? `${parts[0]}/${parts[parts.length - 1]}` : parts.join('/'), MODEL_COLUMNS)
+  }
   const name = `${family[0]!.toUpperCase()}${family.slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
   return m[4] ? `${name}${short ? ' 1M' : ' (1M context)'}` : name
 }

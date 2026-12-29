@@ -225,6 +225,61 @@ export function quotaFromMinimax(report: unknown): Account[] | null {
   return windows.length > 0 ? [{ id: 'minimax', name: 'MM', tier: '', isCurrent: true, windows }] : null
 }
 
+// ─── The gateway's own report (magpie) ───────────────────────────────────────
+
+/** `<baseUrl>/v1/magpie/quotas`: what the key's upstreams have left, told by the gateway. */
+export function gatewayQuotaRequestFor(
+  baseUrl: string | undefined,
+  token: string | undefined,
+): { url: string; headers: Record<string, string> } | null {
+  const base = (baseUrl ?? '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '')
+  const key = (token ?? '').trim()
+  if (!base || !key) return null
+  return { url: `${base}/v1/magpie/quotas`, headers: { Accept: 'application/json', Authorization: `Bearer ${key}` } }
+}
+
+const WINDOW_LABELS: Readonly<Record<string, '5H' | '7D'>> = { '5 hours': '5H', '7 days': '7D' }
+
+/**
+ * Accounts by provider id. A row says its windows (`5 hours`, `7 days`), a
+ * balance, or neither; a row with neither is left out. Null when the reply is
+ * not such a report, which is how a gateway that has none answers.
+ */
+export function quotasFromGateway(report: unknown): Record<string, Account[]> | null {
+  if (!isRecord(report) || !Array.isArray(report.data)) return null
+  const out: Record<string, Account[]> = {}
+  for (const row of report.data) {
+    if (!isRecord(row) || typeof row.provider !== 'string' || !row.provider) continue
+    const windows: QuotaWindow[] = []
+    for (const w of Array.isArray(row.windows) ? row.windows : []) {
+      if (!isRecord(w) || w.aside === true) continue
+      const label = WINDOW_LABELS[String(w.name)]
+      const used = finite(w.used)
+      if (!label || used === null) continue
+      const at = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : NaN
+      windows.push({ label, model: null, pct: clamp(used, 0, 100), resetsAt: Number.isFinite(at) ? at : null })
+    }
+    const balance = typeof row.balance === 'string' && row.balance.trim() ? row.balance.trim() : undefined
+    if (windows.length === 0 && balance === undefined) continue
+    ;(out[row.provider.toLowerCase()] ??= []).push({
+      name: typeof row.name === 'string' ? row.name : row.provider,
+      tier: '',
+      isCurrent: row.last === true,
+      windows,
+      ...(balance !== undefined ? { balance } : {}),
+    })
+  }
+  return out
+}
+
+/** The provider an id names first: `zai/glm-5.4` -> `zai`. A pool or a routing group names none. */
+export function upstreamOf(modelId: string | undefined): string | undefined {
+  const id = (modelId ?? '').trim().toLowerCase()
+  const slash = id.indexOf('/')
+  const first = slash > 0 ? id.slice(0, slash) : ''
+  return first && first !== 'pool' && first !== 'group' ? first : undefined
+}
+
 // ─── Pool-level aggregation (for zai multi-account pool) ─────────────────────
 
 export type PoolPick =

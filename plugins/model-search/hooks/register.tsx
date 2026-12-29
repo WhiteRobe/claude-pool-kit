@@ -4,21 +4,27 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { ModelCatalog, ModelInfo } from '../types'
 import { findExactModel, fuzzySearchModels } from './fuzzy'
 import {
+  catalogCachePath,
+  endpointKey,
   formatModelLimits,
   mergeModels,
-  modelTag,
+  modelProvider,
   modelsEndpointOf,
   parseModelsResponse,
   parseSettingsPoolModels,
+  plainModelId,
+  settingsMatchEndpoint,
   shortModelName,
 } from './models'
 import {
   EMPTY_SELECTION,
   directionForProposal,
+  displayWidth,
   fitRowParts,
   moveSelection,
   normalizeSelection,
   rowNumber,
+  truncateToWidth,
 } from './selection'
 import { formatRate, parseRateConfig, resolveRate, type RateConfig, type RateProvider } from './rates'
 import { RATE_PROVIDERS } from './rates-registry'
@@ -49,6 +55,11 @@ const PANE_ROWS = 16
 const REFRESH_TTL_MS = 60_000
 const DEFAULT_SETTINGS_PATH = '.claude/settings.pool.json'
 const MODEL_KEY_PREFIX = 'model:'
+const MAX_PROVIDER_COLUMNS = 22
+const MAX_NAME_COLUMNS = 40
+const MIN_NAME_COLUMNS = 8
+/** Two spaces and `x11.5`. */
+const RATE_COLUMNS = 7
 /**
  * Pink for a known multiplier chip. The engine silently drops unknown color
  * names like `pink`, so a hex value is required (verified in a real pty).
@@ -80,6 +91,8 @@ const remoteRatesAtom = atom(
   { shape: 'remote-rates-1' },
 )
 
+/** The endpoint `lastRemote` and `lastFetchedAt` belong to; another one starts over. */
+let lastKey: string | undefined
 let lastRemote: ModelInfo[] | undefined
 let lastFetchedAt: number | undefined
 let inFlight: Promise<void> | null = null
@@ -115,38 +128,64 @@ async function readCurrentModel($: EngineInterface): Promise<string | undefined>
  */
 async function resolveSettingsPath($: EngineInterface): Promise<string | undefined> {
   const configured = (await $.env.get('CLAUDE_POOL_SETTINGS_PATH'))?.trim()
-  if (configured) return configured
   const home = (await $.env.get('HOME'))?.trim()
+  if (configured) return home && configured.startsWith('~/') ? `${home}${configured.slice(1)}` : configured
   if (!home) return undefined
   return `${home}/${DEFAULT_SETTINGS_PATH}`
 }
 
-/** Read `modelPicker.options` from the local pool settings file as a local/offline source. */
-async function readSettingsPoolModels($: EngineInterface): Promise<ModelInfo[]> {
+/**
+ * The local settings file, when it is there and describes this session's
+ * endpoint. `foreign` says it is there but belongs to another gateway.
+ */
+async function readLocalSettings($: EngineInterface): Promise<{ text?: string; foreign: boolean }> {
   try {
     const path = await resolveSettingsPath($)
-    if (!path) return []
+    if (!path) return { foreign: false }
     const text = await $.fs.read(path)
-    return parseSettingsPoolModels(text)
+    const token = (await $.env.get('ANTHROPIC_AUTH_TOKEN')) || (await $.env.get('ANTHROPIC_API_KEY'))
+    return settingsMatchEndpoint(text, await $.env.get('ANTHROPIC_BASE_URL'), token)
+      ? { text, foreign: false }
+      : { foreign: true }
   } catch {
-    return []
+    return { foreign: false }
   }
 }
 
+/** `modelPicker.options` of this endpoint's settings file, as local config and offline source. */
+async function readSettingsPoolModels($: EngineInterface): Promise<ModelInfo[]> {
+  const { text } = await readLocalSettings($)
+  return text ? parseSettingsPoolModels(text) : []
+}
+
 /**
- * Read the pluggable rate configuration: the optional `modelRates` block in
- * the pool settings file, with `MODEL_RATE_PROVIDER` env overriding the source.
- * Never throws — a broken/absent block falls back to defaults.
+ * The optional `modelRates` block of this endpoint's settings file, with
+ * `MODEL_RATE_PROVIDER` overriding the source. Multipliers are one gateway's
+ * billing, so a session on another gateway than the file's shows none.
  */
 async function readRateConfig($: EngineInterface): Promise<RateConfig> {
   const envProvider = (await $.env.get('MODEL_RATE_PROVIDER'))?.trim()
+  const { text, foreign } = await readLocalSettings($)
+  const config = parseRateConfig(text, envProvider)
+  return foreign ? { ...config, enabled: false } : config
+}
+
+/** The last list this endpoint returned, kept across sessions. */
+async function readCatalogCache($: EngineInterface, key: string): Promise<ModelInfo[] | undefined> {
   try {
-    const path = await resolveSettingsPath($)
-    if (!path) return parseRateConfig(undefined, envProvider)
-    const text = await $.fs.read(path)
-    return parseRateConfig(text, envProvider)
+    const path = catalogCachePath(await $.env.get('HOME'), key)
+    return path ? (parseModelsResponse(await $.fs.read(path)) ?? undefined) : undefined
   } catch {
-    return parseRateConfig(undefined, envProvider)
+    return undefined
+  }
+}
+
+async function writeCatalogCache($: EngineInterface, key: string, text: string): Promise<void> {
+  try {
+    const path = catalogCachePath(await $.env.get('HOME'), key)
+    if (path) await $.fs.write(path, text)
+  } catch {
+    // Only the next offline start misses it.
   }
 }
 
@@ -168,7 +207,7 @@ async function readRatesCache($: EngineInterface): Promise<RatesCache | undefine
  * the remote provider; failures keep whatever cache/built-in we have.
  */
 async function loadRemoteRates($: EngineInterface, config: RateConfig, force = false): Promise<void> {
-  if (config.remoteEnabled === false) {
+  if (config.enabled === false || config.remoteEnabled === false) {
     remoteProvider = undefined
     await update($, remoteRatesAtom, (): RemoteRatesState => ({ status: 'idle', rates: {} }))
     return
@@ -275,17 +314,28 @@ async function performPluginUpdate($: EngineInterface): Promise<UpdateOutcome | 
 }
 
 /**
- * Refresh the model catalog from two sources:
+ * Refresh the model catalog of the endpoint this session talks to, whichever it
+ * is: `GET <ANTHROPIC_BASE_URL>/v1/models` with the session's own key.
  *
- * 1. `GET <ANTHROPIC_BASE_URL>/v1/models` (live gateway);
- * 2. `modelPicker.options` in `CLAUDE_POOL_SETTINGS_PATH`
- *    (default `~/.claude/settings.pool.json`) as local config and offline fallback.
- *
- * There is no built-in model list: if neither source yields models the pane
- * shows a friendly hint with a manual refresh button.
+ * When that fails: the list it last returned (this session, then the disk
+ * cache), then `modelPicker.options` of its settings file. Nothing is ever
+ * borrowed from another endpoint, and there is no built-in list.
  */
 async function refreshModels($: EngineInterface, force = false): Promise<void> {
   const now = await $.clock.now()
+  const endpoint = modelsEndpointOf(
+    await $.env.get('ANTHROPIC_BASE_URL'),
+    await $.env.get('ANTHROPIC_AUTH_TOKEN'),
+    await $.env.get('ANTHROPIC_API_KEY'),
+  )
+  const key = endpoint ? endpointKey(endpoint) : undefined
+  if (key !== lastKey) {
+    lastKey = key
+    lastRemote = undefined
+    lastFetchedAt = undefined
+    inFlight = null
+    await update($, catalogAtom, () => EMPTY_CATALOG)
+  }
   if (!force && lastFetchedAt !== undefined && now - lastFetchedAt < REFRESH_TTL_MS) {
     return
   }
@@ -293,13 +343,7 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
 
   const task = (async () => {
     const poolModels = await readSettingsPoolModels($)
-    const endpoint = modelsEndpointOf(
-      await $.env.get('ANTHROPIC_BASE_URL'),
-      await $.env.get('ANTHROPIC_AUTH_TOKEN'),
-      await $.env.get('ANTHROPIC_API_KEY'),
-    )
-
-    if (!endpoint) {
+    if (!endpoint || !key) {
       await update($, catalogAtom, (): ModelCatalog => ({
         models: poolModels,
         status: 'idle',
@@ -322,7 +366,10 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
       if (!remote) {
         throw new Error('响应中未包含可用模型列表')
       }
+      // Another endpoint took over while this one was answering.
+      if (key !== lastKey) return
       lastRemote = mergeModels(remote, poolModels)
+      if (remote.length > 0) await writeCatalogCache($, key, res.text)
       await update($, catalogAtom, (): ModelCatalog => ({
         models: lastRemote ?? [],
         status: 'idle',
@@ -330,6 +377,8 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
       lastFetchedAt = await $.clock.now()
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
+      if (key !== lastKey) return
+      lastRemote ??= await readCatalogCache($, key)
       await update($, catalogAtom, (): ModelCatalog => ({
         models: lastRemote ?? poolModels,
         status: 'error',
@@ -370,7 +419,7 @@ async function switchModel($: EngineInterface, model: ModelInfo): Promise<void> 
   await update($, queryAtom, () => '')
   await update($, selectionAtom, () => EMPTY_SELECTION)
   await $.command.run({ command: 'model', args: model.id })
-  $.ui.toast(`已切换模型: ${shortModelName(model.id)}`)
+  $.ui.toast(`已切换模型: [${modelProvider(model)}] ${shortModelName(model.id)}`)
 }
 
 /** The match list the pane shows right now, for a query and the session's current model. */
@@ -427,6 +476,7 @@ export const register: Register = on => {
     }
 
     let catalog = await read($, catalogAtom)
+    // Also re-reads the endpoint: a session's address may change under it.
     if (raw || catalog.models.length === 0) {
       await refreshModels($)
       catalog = await read($, catalogAtom)
@@ -479,7 +529,9 @@ export const register: Register = on => {
         : catalog.status === 'error'
           ? ' · 离线兜底'
           : ''
-    const currentSuffix = currentModel ? ` · 当前: ${shortModelName(currentModel)}` : ''
+    const currentSuffix = currentModel
+      ? ` · 当前: [${modelProvider({ id: plainModelId(currentModel) })}] ${shortModelName(currentModel)}`
+      : ''
 
     const refreshButton = (
       <Button
@@ -502,6 +554,21 @@ export const register: Register = on => {
               ? ' · 云端倍率不可用，用内置表'
               : ''
         : ''
+
+    // `[provider]` and the names are two columns, as wide as the widest match, so
+    // neither moves while the list scrolls. Very long ones do not stretch them.
+    const columnWidth = (texts: readonly string[], most: number) =>
+      Math.min(most, Math.max(0, ...texts.map(displayWidth)))
+    const providerWidth = columnWidth(matches.map(m => `[${modelProvider(m)}]`), MAX_PROVIDER_COLUMNS)
+    // What is left of the row for the name: a docked pane is narrow, and padding
+    // must never be what gets cut.
+    const besideName =
+      2 + rowNumber(0, matches.length).length + 2 + providerWidth + 1 + (rateConfig.enabled !== false ? RATE_COLUMNS : 0)
+    const nameWidth = columnWidth(
+      matches.map(m => shortModelName(m.id)),
+      Math.min(MAX_NAME_COLUMNS, Math.max(MIN_NAME_COLUMNS, rowWidth - besideName)),
+    )
+    const pad = (text: string, width: number) => text + ' '.repeat(Math.max(0, width - displayWidth(text)))
 
     return (
       <Box flexDirection="column">
@@ -581,9 +648,8 @@ export const register: Register = on => {
               const isSelected = idx === selection.index
               const short = shortModelName(model.id)
               const isCurrent =
-                currentModel !== undefined && model.id.toLowerCase() === currentModel.toLowerCase()
+                currentModel !== undefined && plainModelId(model.id) === plainModelId(currentModel)
               const limits = formatModelLimits(model)
-              const tag = modelTag(model)
               const rateEnabled = rateConfig.enabled !== false
               const rate = rateEnabled ? resolveRate(model.id, rateConfig, providers) : undefined
               const numPrefix = rowNumber(idx, matches.length)
@@ -591,13 +657,14 @@ export const register: Register = on => {
                 [
                   { text: `${isSelected ? '❯ ' : '  '}${numPrefix}`, dim: true },
                   { text: isCurrent ? '● ' : '  ', color: isCurrent ? 'success' : undefined },
-                  { text: short, weight: isSelected || isCurrent ? 'semibold' : 'regular' },
+                  { text: `${pad(`[${modelProvider(model)}]`, providerWidth)} `, color: 'claude', fixed: true },
+                  { text: pad(truncateToWidth(short, nameWidth), nameWidth), weight: isSelected || isCurrent ? 'semibold' : 'regular' },
                   // Multiplier right after the name; never dropped first. Unknown
                   // models get a dim x? rather than a guessed coefficient.
                   ...(rateEnabled
                     ? [
                         {
-                          text: `  ${formatRate(rate)}`,
+                          text: `  ${formatRate(rate).padEnd(5)}`,
                           color: rate ? RATE_COLOR : undefined,
                           dim: !rate,
                           droppable: false as const,
@@ -606,7 +673,6 @@ export const register: Register = on => {
                       ]
                     : []),
                   ...(limits ? [{ text: `  ${limits}`, dim: true, droppable: true }] : []),
-                  ...(tag ? [{ text: `  [${tag}]`, color: 'claude' as const, droppable: true }] : []),
                 ],
                 rowWidth,
               )
@@ -662,7 +728,7 @@ export const register: Register = on => {
           <Button key="check-update" plain onPress={() => performPluginUpdate($)}>
             检查插件更新
           </Button>
-          {rateConfig.remoteEnabled !== false && (
+          {rateConfig.enabled !== false && rateConfig.remoteEnabled !== false && (
             <Button
               key="refresh-rates"
               plain

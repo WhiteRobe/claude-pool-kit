@@ -20,6 +20,8 @@ import {
   providerOf,
   quotaFromMinimax,
   quotaWindowsFromZai,
+  quotasFromGateway,
+  upstreamOf,
   zaiRequestFor,
 } from '../hooks/quota'
 
@@ -84,6 +86,7 @@ type World = {
   modelsPayload: unknown
   zaiStatus: 'up' | 'failing' | 'down'
   zaiReports: Record<string, unknown>
+  gatewayQuotas?: unknown
   minimaxStatus: 'up' | 'failing' | 'down'
   minimaxReport: unknown
   nextTurn: string
@@ -154,6 +157,10 @@ function engine(
       if (w.modelsStatus === 'down') return { deny: 'connection refused' }
       if (w.modelsStatus === 'failing') return { value: { status: 502, ok: false, headers: {}, text: 'bad gateway' } }
       return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(w.modelsPayload) } }
+    }
+
+    if (e.url.endsWith('/v1/magpie/quotas') && w.gatewayQuotas !== undefined) {
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(w.gatewayQuotas) } }
     }
 
     if (e.url === ZAI_QUOTA_URL) {
@@ -263,7 +270,7 @@ describe('end-to-end model switching (pool / zai / minimax)', () => {
 
     const ui = await $.ui.mount(HINT)
     // Before /v1/models arrives: falls back to usage.context.window (200k -> 80%) and omits empty OUT/quota block.
-    expect(await firstRow(ui)).toBe('gpt-5 CTX ████░ 80% 200k · TPS --')
+    expect(await firstRow(ui)).toBe('gpt-5 CTX ████░ 80% 200k · 共享池 · TPS --')
     expect((await rows(ui))[1]).toBe('? for shortcuts')
     expect((await lines(ui))[0]!.wrap).toBe('truncate-end')
 
@@ -276,12 +283,12 @@ describe('end-to-end model switching (pool / zai / minimax)', () => {
       },
     ])
     // Now uses real 800k context window (160k / 800k = 20%) and OUT 128k.
-    expect(await firstRow(ui)).toBe('gpt-5 CTX █░░░░ 20% 800k · OUT 128k · TPS --')
+    expect(await firstRow(ui)).toBe('gpt-5 CTX █░░░░ 20% 800k · 共享池 OUT 128k · TPS --')
 
     // Record a request on gpt-5 (300 tokens / 2s = 150 TPS, 0.8s TTFT).
     w.usage = { ...DEFAULT_USAGE, model: 'pool/gpt-5', output_tokens: 300 }
     await step($, w)
-    expect(await firstRow(ui)).toBe('gpt-5 CTX █░░░░ 20% 800k · OUT 128k · TPS 150 TTFT 0.8s')
+    expect(await firstRow(ui)).toBe('gpt-5 CTX █░░░░ 20% 800k · 共享池 OUT 128k · TPS 150 TTFT 0.8s')
 
     // Switch to GLM model (`pool/alice:glm-5.4`) with ZAI_AUTH_TOKENS configured:
     // - Immediate switch to 1.0M context window from /v1/models, zai quota section, and empty TPS for this model.
@@ -341,7 +348,7 @@ describe('end-to-end model switching (pool / zai / minimax)', () => {
     w.model = 'pool/ark-glm-5.2'
     w.context = { tokens: 187_200, window: 200_000 }
     await ui.redraw()
-    expect(await firstRow(ui)).toBe('ark-glm-5.2 CTX █░░░░ 20% 936k · OUT 128k · TPS --')
+    expect(await firstRow(ui)).toBe('ark-glm-5.2 CTX █░░░░ 20% 936k · 共享池 OUT 128k · TPS --')
     await w.clock.advance(60_000)
     await w.clock.advance(60_000)
     const quotaCountAfter = w.asked.filter(a => a.url === ZAI_QUOTA_URL || a.url === MINIMAX_QUOTA_URL).length
@@ -446,11 +453,11 @@ describe('end-to-end model switching (pool / zai / minimax)', () => {
     await $.session.start(START)
     const ui = await $.ui.mount(HINT)
     // Before /v1/models arrives: uses usage.context.window (200k -> 96%).
-    expect(await firstRow(ui)).toBe('new-dynamic-model CTX █████ 96% 200k · TPS --')
+    expect(await firstRow(ui)).toBe('new-dynamic-model CTX █████ 96% 200k · 共享池 · TPS --')
 
     // After /v1/models arrives: updates to real 384k window (50%) and OUT 64k.
     await w.clock.advance(2_000)
-    expect(await firstRow(ui)).toBe('new-dynamic-model CTX ███░░ 50% 384k · OUT 64k · TPS --')
+    expect(await firstRow(ui)).toBe('new-dynamic-model CTX ███░░ 50% 384k · 共享池 OUT 64k · TPS --')
     await ui.unmount()
   })
 
@@ -512,7 +519,7 @@ describe('end-to-end model switching (pool / zai / minimax)', () => {
         headers: { Accept: 'application/json', Authorization: 'Bearer api-key-fallback' },
       },
     ])
-    expect(await firstRow(ui)).toBe('gpt-5 CTX █░░░░ 20% 800k · OUT 128k · TPS --')
+    expect(await firstRow(ui)).toBe('gpt-5 CTX █░░░░ 20% 800k · 共享池 OUT 128k · TPS --')
     await ui.unmount()
   })
 
@@ -892,5 +899,59 @@ describe('figures', () => {
     expect(isContent({ kind: 'thinking', index: 0, text: '' })).toBe(true)
     expect(isContent({ kind: 'tool', index: 0, id: 't-1', name: 'Read' })).toBe(true)
     expect(isContent({ kind: 'input', index: 0, json: '{' })).toBe(true)
+  })
+})
+
+describe('quotas the gateway reports itself', () => {
+  const at = (ms: number) => new Date(ms).toISOString()
+  const REPORT = {
+    object: 'list',
+    data: [
+      { provider: 'zai', name: 'Z.ai', kind: 'plan', windows: [{ name: '5 hours', used: 3, resetsAt: at(FIVE_RESET) }, { name: '7 days', used: 92, resetsAt: at(WEEK_RESET) }] },
+      { provider: 'openrouter', name: 'OpenRouter', kind: 'balance', windows: [{ name: 'Free models', used: 0, aside: true }], balance: '$10.57' },
+      { provider: 'free', name: 'Free', windows: [] },
+    ],
+  }
+  const env = { ANTHROPIC_BASE_URL: 'https://o.example', ANTHROPIC_AUTH_TOKEN: 'k' }
+
+  test('draws plan windows, a balance, or neither, following the model without new requests', async ($, on) => {
+    const w = engine($, on, { env, model: 'zai/glm-5.4[1m]', gatewayQuotas: REPORT, modelsPayload: { data: [{ id: 'zai/glm-5.4', context_window: 1_000_000, max_output_tokens: 131_072 }] } })
+    await $.session.start(START)
+    const ui = await $.ui.mount(HINT)
+    await w.clock.advance(2_500)
+    const first = (await lines(ui))[0]!.text
+    expect(first).toContain('zai/glm-5.4 CTX')
+    expect(first).toContain('zai 5H')
+    expect(first).toContain('92%')
+    const asked = w.asked.filter(a => a.url.endsWith('/v1/magpie/quotas'))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.headers.Authorization).toBe('Bearer k')
+
+    w.model = 'openrouter/openai/gpt-6.2-sol'
+    await w.clock.advance(2_500)
+    const ui2 = await $.ui.mount(HINT)
+    const second = (await lines(ui2))[0]!.text
+    expect(second).toContain('openrouter/gpt-6.2-sol CTX')
+    expect(second).toContain('openrouter 余额 $10.57')
+    expect(w.asked.filter(a => a.url.endsWith('/v1/magpie/quotas'))).toHaveLength(1)
+    await ui.unmount()
+    await ui2.unmount()
+  })
+
+  test('a gateway without the report is asked once and left alone', async ($, on) => {
+    const w = engine($, on, { env, model: 'zai/glm-5.4' })
+    await $.session.start(START)
+    const ui = await $.ui.mount(HINT)
+    await w.clock.advance(5 * 60_000)
+    expect(w.asked.filter(a => a.url.endsWith('/v1/magpie/quotas'))).toHaveLength(1)
+    await ui.unmount()
+  })
+
+  test('pool and group ids name no upstream', () => {
+    expect(upstreamOf('pool/alice:glm-5.4')).toBeUndefined()
+    expect(upstreamOf('group/auto')).toBeUndefined()
+    expect(upstreamOf('ZAI/glm-5.4')).toBe('zai')
+    expect(quotasFromGateway({ error: 'x' })).toBeNull()
+    expect(Object.keys(quotasFromGateway(REPORT)!)).toEqual(['zai', 'openrouter'])
   })
 })

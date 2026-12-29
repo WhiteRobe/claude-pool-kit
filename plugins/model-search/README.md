@@ -13,8 +13,16 @@ the catalog comes from your gateway and/or your local pool settings.
 ## Features
 
 - **Intercept `/model` and open a focused search pane**: live filtering, context
-  window / max output annotations, a dedicated member tag (`[alice]`), and a
-  `●` marker for the current model.
+  window / max output annotations, and a `●` marker for the current model.
+- **`[provider] model` rows**: provider and name are two aligned columns, one
+  provider's models together. The provider is read from the id:
+  `pool/alice:glm-5.4` is `[alice]`, `pool/gpt-6` is `[共享]` (shared),
+  `group/auto` is `[路由组]` (routing group), `openrouter/openai/gpt-6` is
+  `[openrouter]`. `owned_by` is only used for ids without a prefix.
+- **One catalog per endpoint**: the list comes from whichever gateway the session
+  uses. The last good list is cached per address and key under
+  `~/.claude/cache/model-search/`, and a settings file whose `env` names another
+  address or key lends neither its models nor its rates.
 - **One-step switch on a unique match**: `/model 62a`, `/model neon`,
   `/model glm 54`, `/model m4` switch directly when exactly one model matches;
   zero or multiple matches open the pane with the query pre-filled.

@@ -5,12 +5,15 @@ import type { Account, ModelMeta, PoolQuotas, ProviderQuota, QuotaWindow, Step }
 import { GRAY, LBLUE, RED, TRACK, WHITE, bar, colorForPct, fmtK, isContent, modelLabel, resetText, speedOf } from './figures'
 import { isCustomGateway, modelsRequestOf, parseModelsResponse, resolveContextWindow, resolveModelMeta } from './models'
 import {
+  gatewayQuotaRequestFor,
   minimaxRequestFor,
   parseZaiTokens,
   poolPick,
   providerOf,
   quotaFromMinimax,
   quotaWindowsFromZai,
+  quotasFromGateway,
+  upstreamOf,
   windowOf,
   zaiRequestFor,
 } from './quota'
@@ -20,6 +23,8 @@ import {
 //   host, or matching STATUSLINE_POOL_HOSTS when set).
 // - Dynamically fetches `<baseUrl>/v1/models` for real context windows and
 //   `max_output_tokens`, falling back to `usage.context.window` before arrival.
+// - Quotas come from the gateway itself when it reports them (magpie's
+//   `/v1/magpie/quotas`): 5H/7D of a plan, or a prepaid balance.
 // - Dispatches optional provider quota meters when credentials are configured:
 //   - GLM models + `ZAI_AUTH_TOKENS`        -> zai Coding Plan pool (5H/7D)
 //   - MiniMax models + `MINIMAX_AUTH_TOKEN`   -> MiniMax Coding Plan (5H/7D)
@@ -40,6 +45,8 @@ const DRAWN_CHECK_MS = 2_000
 const QUOTA_EVERY_MS = 60_000
 const MODELS_EVERY_MS = 10 * 60_000
 const QUOTA_STALE_MS = 15 * 60_000
+/** How long a gateway that has no quota report is left alone. */
+const NO_REPORT_MS = 30 * 60_000
 const FETCH_GIVE_UP_MS = 30_000
 const BAR_CELLS = 5
 
@@ -50,6 +57,8 @@ let modelsPolledAt: number | undefined
 let modelsFetchingSince: number | undefined
 let polledAt: Partial<Record<PolledProvider, number>> = {}
 let quotaFetchingSince: Partial<Record<PolledProvider, number>> = {}
+let gatewayNextAt = 0
+let gatewayFetching = false
 let pluginPrompt = false
 let pluginTurn: string | undefined
 
@@ -59,6 +68,8 @@ function resetRuntimeState() {
   modelsFetchingSince = undefined
   polledAt = {}
   quotaFetchingSince = {}
+  gatewayNextAt = 0
+  gatewayFetching = false
   pluginPrompt = false
   pluginTurn = undefined
 }
@@ -208,6 +219,40 @@ async function refreshProviderQuota($: EngineInterface, provider: PolledProvider
   }
 }
 
+/** Ask the gateway for every upstream's quota at once, so switching models needs no new request. */
+async function refreshGatewayQuotas($: EngineInterface): Promise<void> {
+  if (gatewayFetching) return
+  gatewayFetching = true
+  try {
+    const [baseUrl, authToken, apiKey] = await Promise.all([
+      $.env.get('ANTHROPIC_BASE_URL'),
+      $.env.get('ANTHROPIC_AUTH_TOKEN'),
+      $.env.get('ANTHROPIC_API_KEY'),
+    ])
+    const req = gatewayQuotaRequestFor(baseUrl, authToken || apiKey)
+    if (!req) return
+    let providers: Record<string, Account[]> | null = null
+    let absent = false
+    try {
+      const res = await $.http.fetch(req.url, { headers: req.headers })
+      absent = res.status === 404 || res.status === 405
+      providers = res.ok ? quotasFromGateway(JSON.parse(res.text)) : null
+      absent ||= res.ok && providers === null
+    } catch {
+      // Unreachable or not JSON: try again next minute.
+    }
+    const now = await $.clock.now()
+    if (absent) gatewayNextAt = now + NO_REPORT_MS
+    await update($, quotas, cur => {
+      const held = cur?.gateway
+      const keep = !absent && held && now - held.at < QUOTA_STALE_MS ? held : null
+      return { ...(cur ?? {}), gateway: providers ? { providers, at: now } : keep }
+    })
+  } finally {
+    gatewayFetching = false
+  }
+}
+
 async function hasQuotaCredentials($: EngineInterface, provider: PolledProvider): Promise<boolean> {
   if (provider === 'zai') return parseZaiTokens(await $.env.get('ZAI_AUTH_TOKENS')).length > 0
   return minimaxRequestFor(await $.env.get('MINIMAX_AUTH_TOKEN')) !== null
@@ -223,7 +268,13 @@ async function poll($: EngineInterface): Promise<void> {
     tasks.push(refreshModels($))
   }
 
-  const provider = providerOf(await $.session.model())
+  const model = await $.session.model()
+  if (upstreamOf(model) && now >= gatewayNextAt) {
+    gatewayNextAt = now + QUOTA_EVERY_MS
+    tasks.push(refreshGatewayQuotas($))
+  }
+
+  const provider = providerOf(model)
   if ((provider === 'zai' || provider === 'minimax') && (await hasQuotaCredentials($, provider))) {
     const lastAt = polledAt[provider]
     if (lastAt === undefined || now - lastAt >= QUOTA_EVERY_MS) {
@@ -261,12 +312,12 @@ function ctxRuns(tokens: number | undefined, effectiveWindow: number | undefined
   return gauge('CTX', (tokens / effectiveWindow) * 100, winText)
 }
 
-function zaiQuotaRuns(accounts: readonly Account[], now: number): Run[] {
+function planQuotaRuns(tag: string, accounts: readonly Account[], now: number): Run[] {
   const pick = poolPick(accounts, now)
   if (pick.kind === 'none') {
     const back = pick.backAt === null ? '' : ` 恢复 ${resetText(pick.backAt, now)}`
     return [
-      { text: 'zai ', color: WHITE },
+      { text: `${tag} `, color: WHITE },
       { text: '无可用', color: RED, bold: true },
       ...(back ? [{ text: back, color: GRAY }] : []),
     ]
@@ -274,10 +325,17 @@ function zaiQuotaRuns(accounts: readonly Account[], now: number): Run[] {
   const part = (label: '5H' | '7D', w: QuotaWindow | undefined, at: number | null): Run[] =>
     w ? gauge(label, w.pct, resetText(at, now)) : [{ text: `${label} --`, color: GRAY }]
   if (pick.kind !== 'windows') {
-    return [{ text: 'zai ', color: WHITE }, ...part('5H', undefined, null), SEP, ...part('7D', undefined, null)]
+    return [{ text: `${tag} `, color: WHITE }, ...part('5H', undefined, null), SEP, ...part('7D', undefined, null)]
   }
-  const tag = pick.totalCount > 1 ? `zai ${pick.openCount}/${pick.totalCount} ` : 'zai '
-  return [{ text: tag, color: WHITE }, ...part('5H', pick.five, pick.fiveAt), SEP, ...part('7D', pick.week, pick.weekAt)]
+  const head = pick.totalCount > 1 ? `${tag} ${pick.openCount}/${pick.totalCount} ` : `${tag} `
+  return [{ text: head, color: WHITE }, ...part('5H', pick.five, pick.fiveAt), SEP, ...part('7D', pick.week, pick.weekAt)]
+}
+
+/** What the gateway says of the model's own upstream: its plan windows, else its balance. */
+function gatewayQuotaRuns(upstream: string, accounts: readonly Account[], now: number): Run[] {
+  if (accounts.some(a => a.windows.length > 0)) return planQuotaRuns(upstream, accounts.filter(a => a.windows.length > 0), now)
+  const balance = (accounts.find(a => a.isCurrent && a.balance) ?? accounts.find(a => a.balance))?.balance
+  return balance ? [{ text: `${upstream} `, color: WHITE }, { text: '余额 ', color: GRAY }, { text: balance, color: WHITE, bold: true }] : []
 }
 
 function minimaxQuotaRuns(accounts: readonly Account[], now: number): Run[] {
@@ -299,11 +357,15 @@ function minimaxQuotaRuns(accounts: readonly Account[], now: number): Run[] {
   return [{ text: 'MM ', color: WHITE }, ...part('5H', five), SEP, ...part('7D', week)]
 }
 
-function poolMetaRuns(meta: ModelMeta | undefined): Run[] {
-  if (meta?.maxOutputTokens && meta.maxOutputTokens > 0) {
-    return [{ text: `OUT ${fmtK(meta.maxOutputTokens)}`, color: GRAY }]
-  }
-  return []
+/** `pool/<model>` is served by whichever member has it; `pool/<member>:<model>` is not shared. */
+const isShared = (id: string | undefined) => /^pool\/[^:]+$/i.test((id ?? '').trim())
+
+function poolMetaRuns(id: string | undefined, meta: ModelMeta | undefined): Run[] {
+  const out = meta?.maxOutputTokens && meta.maxOutputTokens > 0 ? `OUT ${fmtK(meta.maxOutputTokens)}` : ''
+  return [
+    ...(isShared(id) ? [{ text: out ? '共享池 ' : '共享池', color: WHITE }] : []),
+    ...(out ? [{ text: out, color: GRAY }] : []),
+  ]
 }
 
 export const register: Register = on => {
@@ -395,12 +457,20 @@ export const register: Register = on => {
     const ctx = ctxRuns(usage.context.tokens, effectiveWindow)
 
     const provider = providerOf(id)
+    const upstream = upstreamOf(id)
+    const held = heldQuotas?.gateway
+    const reported =
+      upstream && held && now - held.at < QUOTA_STALE_MS
+        ? gatewayQuotaRuns(upstream, held.providers[upstream] ?? [], now)
+        : []
     const middleRuns =
-      provider === 'zai' && parseZaiTokens(zaiTokensEnv).length > 0
-        ? zaiQuotaRuns((heldQuotas?.zai?.accounts ?? []).filter(a => Array.isArray(a.windows)), now)
+      reported.length > 0
+        ? reported
+        : provider === 'zai' && parseZaiTokens(zaiTokensEnv).length > 0
+        ? planQuotaRuns('zai', (heldQuotas?.zai?.accounts ?? []).filter(a => Array.isArray(a.windows)), now)
         : provider === 'minimax' && minimaxRequestFor(minimaxTokenEnv) !== null
           ? minimaxQuotaRuns((heldQuotas?.minimax?.accounts ?? []).filter(a => Array.isArray(a.windows)), now)
-          : poolMetaRuns(meta)
+          : poolMetaRuns(id, meta)
 
     const speed = speedOf((timed ?? []).filter(s => s.sessionId === sessionId), id)
     const tps: Run[] = speed
